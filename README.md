@@ -1,4 +1,5 @@
-# arturo-blender · 用 Arturo 编排 Blender
+# Arturo-Blender
+用 Arturo 编排 Blender
 
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-4.5%20LTS%20%7C%205.3-orange.svg)](https://www.blender.org/)
