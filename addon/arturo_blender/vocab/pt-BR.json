@@ -1,0 +1,108 @@
+{
+  "locale": "pt-BR",
+  "name": "Português (pacote parcial, demonstração)",
+  "hidden": [
+    "event.on",
+    "event.off",
+    "event.emit"
+  ],
+  "runtime": {
+    "on": "quando",
+    "off": "pararDeOuvir",
+    "emit": "emitir",
+    "listen": "ouvir",
+    "event_arg": "evento",
+    "name_arg": "nome",
+    "handler_arg": "tratador",
+    "seconds_arg": "segundos",
+    "data_arg": "dados",
+    "options_arg": "opções",
+    "interval_opt": "intervalo"
+  },
+  "events": {
+    "frame": "mudançaDeQuadro",
+    "custom": "personalizado"
+  },
+  "fields": {},
+  "errors": {
+    "no_object": "objeto não encontrado: {name}"
+  },
+  "paramWords": {
+    "object": "objeto",
+    "name": "nome",
+    "location": "posição",
+    "size": "tamanho",
+    "radius": "raio",
+    "depth": "altura",
+    "offset": "distância",
+    "color": "cor",
+    "levels": "nível",
+    "direction": "direção",
+    "path": "caminho",
+    "segments": "segmentos"
+  },
+  "paramDocs": {
+    "object": "nome do objeto",
+    "location": "onde colocar [x y z]",
+    "size": "tamanho",
+    "radius": "raio",
+    "depth": "altura",
+    "color": "cor: \"#C0392B\" ou [r g b]",
+    "offset": "distância",
+    "levels": "nível de subdivisão",
+    "direction": "para onde aponta, ex. [0 0 1]"
+  },
+  "ops": {
+    "mesh.cube": {
+      "word": "criarCubo",
+      "doc": "Cria um cubo",
+      "example": [
+        "criarCubo 2 [0 0 1]"
+      ]
+    },
+    "mesh.cylinder": {
+      "word": "criarCilindro",
+      "doc": "Cria um cilindro",
+      "example": [
+        "criarCilindro 0.35 3 [0 0 1.5]"
+      ]
+    },
+    "mesh.sphere": {
+      "word": "criarEsfera",
+      "doc": "Cria uma esfera"
+    },
+    "mesh.extrude": {
+      "word": "extrudar",
+      "doc": "Puxa as faces selecionadas",
+      "example": [
+        "extrudar painel 0.8"
+      ]
+    },
+    "mesh.selectFacing": {
+      "word": "selecionarVoltadas",
+      "doc": "Seleciona faces viradas para uma direção"
+    },
+    "material.paint": {
+      "word": "pintar",
+      "doc": "Cria um material e aplica no objeto",
+      "example": [
+        "pintar coluna \"#C0392B\""
+      ]
+    },
+    "modifier.subsurf": {
+      "word": "suavizar",
+      "doc": "Subdivide a superfície",
+      "example": [
+        "suavizar coluna 2"
+      ]
+    },
+    "object.moveTo": {
+      "word": "moverPara",
+      "doc": "Coloca o objeto numa coordenada"
+    },
+    "render.still": {
+      "word": "renderizar",
+      "doc": "Renderiza o quadro atual"
+    }
+  }
+}

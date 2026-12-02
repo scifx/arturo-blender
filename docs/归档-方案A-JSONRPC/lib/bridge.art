@@ -1,0 +1,175 @@
+;; ===========================================================================
+;;  arturo-blender · 桥接层 (bridge)
+;;  ------------------------------------------------------------------------
+;;  这是 100% 标准 Arturo：HTTP + JSON 调用，没有任何自定义语法或预处理。
+;;  插件把 Blender 的 Python 接口开成本机 RPC，这里只是把它包成普通的词。
+;;
+;;  约定（供生成的词汇库使用）：
+;;    _rpc        单次调用
+;;    _rpcBatch   批量调用（一次往返跑多步，适合密集建模）
+;;    _bbOn / _bbOff / _bbEmit / _bbListen   事件
+;; ===========================================================================
+
+_bbUrl:     get env "ARTURO_BLENDER_URL"
+_bbToken:   get env "ARTURO_BLENDER_TOKEN"
+_bbLocale:  get env "ARTURO_BLENDER_LOCALE"
+_bbHeaders: #[Authorization: ~"Bearer |_bbToken|"]
+
+_bbHandlers: #[]        ; 事件名 -> 处理函数
+_bbSeq:      0          ; 已消费到的事件序号
+_bbStop:     false      ; 置 true 可提前跳出事件循环
+
+;; ---------------------------------------------------------------- 内部工具
+
+_bbFail: function [
+    msg :string
+][
+    ;; description: « 统一错误出口：抛出带前缀的错误
+    ;; returns: :nothing
+    throw ~"[arturo-blender] |msg|"
+]
+
+_bbPost: function [
+    path    :string
+    payload :dictionary
+][
+    ;; description: « 向桥接服务 POST 一次并解析结果
+    ;; returns: :any
+    .timeout: 60000
+    .headers: _bbHeaders
+    res: request.post.json ~"|_bbUrl||path|" payload
+    if null? res ->
+        _bbFail ~"连不上 Blender（|_bbUrl|）。请在 Blender 的 Arturo 面板里启动桥接服务。"
+    body: read.json res\body
+    if not? body\ok -> _bbFail body\error\message
+    return body\result
+]
+
+_bbGet: function [
+    path :string
+][
+    ;; description: « 向桥接服务 GET 一次并解析结果
+    ;; returns: :any
+    .timeout: 60000
+    .headers: _bbHeaders
+    res: request.get ~"|_bbUrl||path|" null
+    if null? res -> _bbFail ~"连不上 Blender（|_bbUrl|）"
+    body: read.json res\body
+    if not? body\ok -> _bbFail body\error\message
+    return body\result
+]
+
+;; ---------------------------------------------------------------- 调用
+
+_rpc: function [
+    op     :string
+    params :dictionary
+    opts   :dictionary
+][
+    ;; description: « 调用一个 Blender 操作（由词汇库自动生成的词使用）
+    ;; returns: :any
+    return _bbPost "/rpc" #[op: op params: params opts: opts locale: _bbLocale]
+]
+
+_rpcBatch: function [
+    calls :block
+][
+    ;; description: « 一次往返执行多个操作，返回结果表
+    ;; example: {
+    ;;      _rpcBatch @[#[op: "mesh.cube" params: #[size: 2] opts: #[]]]
+    ;; }
+    ;; returns: :block
+    return _bbPost "/batch" #[calls: calls locale: _bbLocale]
+]
+
+;; ---------------------------------------------------------------- 事件
+
+_bbOn: function [
+    name     :string
+    handler  :function
+    interval :integer :floating
+][
+    ;; description: « 注册事件处理函数并让 Blender 挂上对应 handler
+    ;; returns: :string
+    ;; 注意：handler 里放的是函数值。在 Arturo 里，直接写出一个绑定了函数的词
+    ;; 就等于调用它，所以这里必须用 var 'handler 取值，而不是写 handler。
+    _rpc "event.on" #[name: name] #[interval: interval]
+    set _bbHandlers name var 'handler
+    return name
+]
+
+_bbOff: function [
+    name :string
+][
+    ;; description: « 注销事件
+    ;; returns: :string
+    _rpc "event.off" #[name: name] #[]
+    if key? _bbHandlers name -> remove _bbHandlers name
+    return name
+]
+
+_bbEmit: function [
+    name :string
+    data :dictionary
+][
+    ;; description: « 发出一个自定义事件
+    ;; returns: :any
+    return _rpc "event.emit" #[name: name data: data] #[]
+]
+
+_bbDispatch: function [
+    events :block
+][
+    ;; description: « 把一批事件派发给已注册的处理函数
+    ;; returns: :integer
+    n: 0
+    loop events 'ev [
+        if key? _bbHandlers ev\name [
+            call (get _bbHandlers ev\name) @[ev]
+            n: n + 1
+        ]
+    ]
+    return n
+]
+
+_bbListen: function [
+    seconds :integer :floating
+][
+    ;; description: « 事件循环：长轮询 Blender 事件并派发，直到超时或被停止
+    ;; returns: :dictionary
+    started: now
+    deadline: (started\timestamp) + to :integer seconds
+    total: 0
+    while [true][
+        tick: now
+        left: deadline - tick\timestamp
+        if left =< 0 -> break
+        if _bbStop -> break
+        chunk: min @[left 5]
+        reply: _bbGet ~"/events?since=|_bbSeq|&timeout=|chunk|"
+        if 0 < size reply\events [
+            let '_bbSeq reply\last
+            total: total + _bbDispatch reply\events
+        ]
+    ]
+    return #[dispatched: total until: _bbSeq]
+]
+
+_bbStopListening: function [
+    unused :any
+][
+    ;; description: « 在事件处理函数里调用它可以跳出事件循环
+    ;; returns: :logical
+    let '_bbStop true
+    return true
+]
+
+;; ---------------------------------------------------------------- 自检
+
+_bbPing: function [
+    unused :any
+][
+    ;; description: « 检查桥接是否通，返回 Blender 版本与操作数量
+    ;; returns: :dictionary
+    return _bbGet "/ping"
+]

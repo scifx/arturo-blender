@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      blender:
+        description: "真机关卡用的 Blender 版本"
+        default: "5.3.0"
+
+jobs:
+  # 不需要 Blender 的那部分：秒级反馈
+  quick:
+    name: 离线（替身 bpy + 词表体检）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 语法检查
+        run: |
+          python -m compileall -q addon tests tools
+
+      - name: 词表体检
+        run: python3 tools/check_vocab.py
+
+      # 解释器随插件分发，这一关什么都不用装
+      - name: 离线端到端（替身 bpy）
+        run: python3 tests/run_offline.py
+
+      - name: 运行时行为（不卡界面 / 停得下来 / 错误不带崩）
+        run: python3 tests/run_embedded.py
+
+  # 真机关卡。下载 Blender 比较慢，所以带缓存。
+  blender:
+    name: 真机 Blender ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["5.3.0", "4.5.9"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Blender
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bl
+          key: blender-${{ matrix.version }}
+
+      - name: 准备 Blender 与界面测试依赖
+        run: BL_VERSIONS="${{ matrix.version }}" bash tests/provision.sh
+
+      - name: 记下 Blender 路径
+        run: |
+          echo "BLENDER_BIN=$HOME/.cache/bl/blender-${{ matrix.version }}-linux-x64/blender" >> "$GITHUB_ENV"
+
+      - name: 逐操作覆盖（95/95 硬门禁）
+        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_ops.py
+
+      - name: 运行时行为（真机）
+        run: $BLENDER_BIN -b --factory-startup --python tests/run_embedded.py
+
+      - name: 插件安装/卸载
+        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_addon.py
+
+      - name: 示例端到端
+        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender.py
+
+      - name: 界面与信息面板（Xvfb）
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1000x24" \
+            $BLENDER_BIN --factory-startup -noaudio --python tests/run_blender_ui.py
+
+      - name: 失败时上传测试输出
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testout-${{ matrix.version }}
+          path: |
+            .testout-*.txt
+            .testout-gate.log
+          if-no-files-found: ignore

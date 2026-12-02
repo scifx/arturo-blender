@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arturo-blender <noreply@example.com>
+Date: Mon, 30 Nov 2026 00:00:00 +0000
+Subject: [PATCH] fix(ast): keep labelled attribute values when piping
+
+`_add_attribute` took the pipe path whenever `self.pipe_parent` was set
+and returned it unconditionally, ignoring `is_label`.
+
+A labelled attribute (`.attr:value`) has not received its value at that
+point. The non-pipe path handles this by returning the attribute node so
+that `_roll()` can absorb the value that follows. The pipe path skipped
+that step, so the value was bound as a positional argument instead and
+the attribute stayed unset.
+
+    f: function [a b][ print ["b =" b "| .x =" attr 'x] ]
+
+    f.x:99 "A" [1 2 3]      ; no pipe  -> b = [1 2 3] | .x = 99   (correct)
+    "A" | f.x:99 [1 2 3]    ; piped    -> b = 99      | .x = null (wrong)
+
+Official Arturo 0.10.1-dev+43 prints `b = [1 2 3] | .x = 99` for both.
+Chained attributes (`"A" | f.x:99.y:7 [1 2 3]`) fail the same way.
+
+After the fix both forms match the official binary byte for byte, and
+tests/test_language.py still reports 105/105.
+---
+ arturo/ast.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+--- a/arturo/ast.py
++++ b/arturo/ast.py
+@@ -222,7 +222,13 @@
+             node.add_child(self._constant(V.TRUE))
+         if self.pipe_parent is not None:
+             self.pipe_parent.add_child_front(node)
+-            return self.pipe_parent
++            # A labelled attribute (`.attr:value`) has not received its value
++            # yet: the non-pipe path below returns the attribute node so that
++            # _roll() can absorb the value that follows. The pipe path used to
++            # return pipe_parent unconditionally, which skipped that step --
++            # the value was then bound as a positional argument and the
++            # attribute stayed unset.
++            return node if is_label else self.pipe_parent
+         target.add_child(node)
+         if is_label:
+             return self._roll(target)
+-- 
+2.43.0
+

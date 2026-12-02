@@ -1,0 +1,606 @@
+{
+  "locale": "en",
+  "name": "English",
+  "hidden": [
+    "event.on",
+    "event.off",
+    "event.emit"
+  ],
+  "runtime": {
+    "on": "on",
+    "off": "off",
+    "emit": "emit",
+    "listen": "listen",
+    "event_arg": "event",
+    "name_arg": "name",
+    "handler_arg": "handler",
+    "seconds_arg": "seconds",
+    "data_arg": "data",
+    "options_arg": "options",
+    "interval_opt": "interval"
+  },
+  "events": {},
+  "fields": {},
+  "errors": {},
+  "paramWords": {},
+  "paramDocs": {
+    "object": "object name or object dictionary",
+    "name": "name",
+    "location": "where to put it [x y z]",
+    "offset": "how far to move [x y z]",
+    "rotation": "rotation in degrees [x y z]",
+    "scale": "scale [x y z]",
+    "factor": "scale factor [x y z]",
+    "size": "size",
+    "radius": "radius",
+    "depth": "height",
+    "major": "major radius",
+    "minor": "tube radius",
+    "segments": "segments",
+    "rings": "rings",
+    "cuts": "how many cuts (1-4)",
+    "index": "index",
+    "indices": "index list",
+    "position": "coordinates [x y z]",
+    "min": "one corner of the box [x y z]",
+    "max": "the opposite corner [x y z]",
+    "direction": "which way it points, e.g. [0 0 1] is up",
+    "tolerance": "angle tolerance in degrees",
+    "thickness": "thickness",
+    "distance": "merge distance",
+    "kind": "verts / edges / faces",
+    "all": "the whole mesh, not just the selection",
+    "keepVerts": "keep loose vertices",
+    "keepSelection": "keep the new geometry selected",
+    "pivot": "pivot point",
+    "axis": "axis: x / y / z",
+    "angle": "angle in degrees",
+    "type": "type",
+    "settings": "settings dictionary, e.g. #[levels: 2]",
+    "levels": "subdivision level",
+    "count": "how many",
+    "width": "width",
+    "height": "height",
+    "color": "colour: \"#C0392B\" or [r g b]",
+    "roughness": "roughness 0-1",
+    "metallic": "metallic 0-1",
+    "alpha": "opacity 0-1",
+    "ior": "index of refraction",
+    "emission": "emission colour",
+    "emissionStrength": "emission strength",
+    "material": "material name",
+    "faces": "face indices",
+    "selected": "only the selected faces",
+    "verts": "vertex list [[x y z] ...]",
+    "edges": "edge list",
+    "frame": "frame number",
+    "start": "from frame",
+    "end": "to frame",
+    "fps": "frames per second",
+    "path": "path",
+    "value": "value",
+    "label": "undo step label",
+    "level": "info / warn / error",
+    "engine": "eevee / cycles / workbench",
+    "samples": "samples: higher is cleaner and slower",
+    "device": "CPU / GPU",
+    "percentage": "resolution percentage",
+    "format": "PNG / JPEG / OPEN_EXR",
+    "transparent": "transparent background",
+    "target": "point to look at",
+    "lens": "focal length in mm",
+    "active": "make it the active camera",
+    "energy": "brightness in watts",
+    "strength": "strength",
+    "message": "text to print",
+    "locale": "language code",
+    "domain": "only this domain",
+    "interval": "seconds between timer events",
+    "data": "payload",
+    "mode": "set / add / remove",
+    "move": "unlink from the old collection",
+    "linked": "linked copy",
+    "keepTransform": "keep world transform",
+    "parent": "parent",
+    "child": "child",
+    "collection": "collection",
+    "relative": "add to the current value",
+    "inside": "flip inwards",
+    "fill": "fill with a face",
+    "x": "segments along X",
+    "y": "segments along Y",
+    "smooth": "smooth shading",
+    "write": "write to disk",
+    "options": "options"
+  },
+  "ops": {
+    "sys.ping": {
+      "word": "checkConnection",
+      "doc": "Check that the bridge is up"
+    },
+    "sys.ops": {
+      "word": "opList",
+      "doc": "List every available operation"
+    },
+    "sys.vocab": {
+      "word": "vocabulary",
+      "doc": "List every word in the current language"
+    },
+    "sys.log": {
+      "word": "logLine",
+      "doc": "Print a line into the Blender Arturo panel",
+      "example": [
+        "logLine \"building\""
+      ]
+    },
+    "sys.undoPush": {
+      "word": "undoPoint",
+      "doc": "Push an undo step"
+    },
+    "scene.info": {
+      "word": "sceneInfo",
+      "doc": "Frame range, engine, resolution, object count"
+    },
+    "scene.objects": {
+      "word": "listObjects",
+      "doc": "List the objects in the scene"
+    },
+    "object.get": {
+      "word": "objectInfo",
+      "doc": "Read an object: location, materials, modifiers"
+    },
+    "object.delete": {
+      "word": "deleteObject",
+      "doc": "Delete an object"
+    },
+    "object.rename": {
+      "word": "renameObject",
+      "doc": "Rename an object"
+    },
+    "object.moveTo": {
+      "word": "moveTo",
+      "doc": "Put the object at a coordinate",
+      "example": [
+        "moveTo pillar [0 0 2]"
+      ]
+    },
+    "object.move": {
+      "word": "moveBy",
+      "doc": "Move the object relative to where it is"
+    },
+    "object.rotate": {
+      "word": "rotateObject",
+      "doc": "Rotate the object (degrees)",
+      "example": [
+        "rotateObject pillar [0 0 30]"
+      ]
+    },
+    "object.scale": {
+      "word": "resize",
+      "doc": "Scale the object"
+    },
+    "object.duplicate": {
+      "word": "duplicate",
+      "doc": "Copy an object to a new place",
+      "example": [
+        "duplicate pillar [3 3 1]"
+      ]
+    },
+    "object.parent": {
+      "word": "parentTo",
+      "doc": "Parent one object to another"
+    },
+    "object.select": {
+      "word": "selectObject",
+      "doc": "Select the object in the viewport"
+    },
+    "collection.create": {
+      "word": "createCollection",
+      "doc": "Create a collection"
+    },
+    "collection.link": {
+      "word": "moveToCollection",
+      "doc": "Put the object into a collection"
+    },
+    "mesh.cube": {
+      "word": "createCube",
+      "doc": "Create a cube",
+      "example": [
+        "createCube 2 [0 0 1]"
+      ]
+    },
+    "mesh.plane": {
+      "word": "createPlane",
+      "doc": "Create a plane",
+      "example": [
+        "createPlane 20 [0 0 0]"
+      ]
+    },
+    "mesh.grid": {
+      "word": "createGrid",
+      "doc": "Create a subdivided plane",
+      "example": [
+        "createGrid 4 4 [0 0 0]"
+      ]
+    },
+    "mesh.circle": {
+      "word": "createCircle",
+      "doc": "Create a circle"
+    },
+    "mesh.cylinder": {
+      "word": "createCylinder",
+      "doc": "Create a cylinder",
+      "example": [
+        "createCylinder 0.35 3 [0 0 1.5]"
+      ]
+    },
+    "mesh.cone": {
+      "word": "createCone",
+      "doc": "Create a cone"
+    },
+    "mesh.sphere": {
+      "word": "createSphere",
+      "doc": "Create a sphere",
+      "example": [
+        "createSphere 0.8 [0 0 1]"
+      ]
+    },
+    "mesh.torus": {
+      "word": "createTorus",
+      "doc": "Create a torus"
+    },
+    "mesh.fromData": {
+      "word": "meshFromData",
+      "doc": "Build a mesh straight from vertex and face data"
+    },
+    "mesh.data": {
+      "word": "readMesh",
+      "doc": "Read back raw vertex / edge / face data"
+    },
+    "mesh.stats": {
+      "word": "meshStats",
+      "doc": "Counts, bounding box, total area"
+    },
+    "mesh.smooth": {
+      "word": "smooth",
+      "doc": "Switch to smooth shading",
+      "example": [
+        "createSphere 1 [0 0 0] | smooth"
+      ]
+    },
+    "mesh.flat": {
+      "word": "flat",
+      "doc": "Switch to flat shading"
+    },
+    "mesh.recalcNormals": {
+      "word": "recalcNormals",
+      "doc": "Flip faces so they point outwards"
+    },
+    "mesh.selectAll": {
+      "word": "selectAll",
+      "doc": "Select everything",
+      "example": [
+        "selectAll panel"
+      ]
+    },
+    "mesh.selectNone": {
+      "word": "selectNone",
+      "doc": "Clear the selection"
+    },
+    "mesh.selectInvert": {
+      "word": "selectInvert",
+      "doc": "Invert the selection"
+    },
+    "mesh.selectFacing": {
+      "word": "selectFacing",
+      "doc": "Select faces pointing a given way",
+      "example": [
+        "selectFacing panel [0 0 1]"
+      ]
+    },
+    "mesh.selectBoxVerts": {
+      "word": "selectVertsIn",
+      "doc": "Select the vertices inside a box",
+      "example": [
+        "selectVertsIn panel [-2 -2 0] [0 0 2]"
+      ]
+    },
+    "mesh.selectBoxFaces": {
+      "word": "selectFacesIn",
+      "doc": "Select the faces inside a box"
+    },
+    "mesh.selectIndices": {
+      "word": "selectByIndex",
+      "doc": "Select by index, e.g. [0 3 7]"
+    },
+    "mesh.selected": {
+      "word": "selection",
+      "doc": "What is selected right now"
+    },
+    "mesh.move": {
+      "word": "moveSelection",
+      "doc": "Move the selected geometry",
+      "example": [
+        "moveSelection panel [0 0 0.6]"
+      ]
+    },
+    "mesh.scale": {
+      "word": "scaleSelection",
+      "doc": "Scale the selected geometry"
+    },
+    "mesh.rotate": {
+      "word": "rotateSelection",
+      "doc": "Rotate the selected geometry"
+    },
+    "mesh.extrude": {
+      "word": "extrude",
+      "doc": "Pull the selected faces out",
+      "example": [
+        "extrude panel 0.8"
+      ]
+    },
+    "mesh.inset": {
+      "word": "inset",
+      "doc": "Inset a smaller face inside each selected face",
+      "example": [
+        "inset panel 0.12"
+      ]
+    },
+    "mesh.subdivide": {
+      "word": "subdivide",
+      "doc": "Cut the selected faces finer",
+      "example": [
+        "subdivide panel 1"
+      ]
+    },
+    "mesh.delete": {
+      "word": "deleteSelection",
+      "doc": "Delete the selected faces or vertices"
+    },
+    "mesh.merge": {
+      "word": "mergeVerts",
+      "doc": "Merge vertices that sit on top of each other"
+    },
+    "mesh.addVertex": {
+      "word": "addVertex",
+      "doc": "Add a vertex, returns its index"
+    },
+    "mesh.addEdge": {
+      "word": "addEdge",
+      "doc": "Connect two vertices"
+    },
+    "mesh.addFace": {
+      "word": "addFace",
+      "doc": "Make a face out of some vertices"
+    },
+    "mesh.setVertex": {
+      "word": "setVertex",
+      "doc": "Move one vertex",
+      "example": [
+        "setVertex panel 0 [0 0 0.25]"
+      ]
+    },
+    "mesh.vertex": {
+      "word": "vertex",
+      "doc": "Read one vertex"
+    },
+    "mesh.face": {
+      "word": "face",
+      "doc": "Read one face: verts, normal, centre, area"
+    },
+    "modifier.add": {
+      "word": "addModifier",
+      "doc": "Add any modifier (generic escape hatch)",
+      "example": [
+        "addModifier pillar \"bevel\" #[width: 0.02 segments: 3]"
+      ]
+    },
+    "modifier.subsurf": {
+      "word": "subsurf",
+      "doc": "Smooth the model out",
+      "example": [
+        "subsurf pillar 2"
+      ]
+    },
+    "modifier.solidify": {
+      "word": "solidify",
+      "doc": "Give a surface thickness",
+      "example": [
+        "solidify wall 0.06"
+      ]
+    },
+    "modifier.bevel": {
+      "word": "bevel",
+      "doc": "Round off the hard edges",
+      "example": [
+        "bevel pillar 0.02 3"
+      ]
+    },
+    "modifier.array": {
+      "word": "arrayOf",
+      "doc": "Repeat it in a row",
+      "example": [
+        "arrayOf pillar 5 [2 0 0]"
+      ]
+    },
+    "modifier.mirror": {
+      "word": "mirrorOn",
+      "doc": "Mirror across an axis",
+      "example": [
+        "mirrorOn leftHand \"x\""
+      ]
+    },
+    "modifier.set": {
+      "word": "setModifier",
+      "doc": "Change a modifier's settings"
+    },
+    "modifier.list": {
+      "word": "listModifiers",
+      "doc": "List the modifiers on an object"
+    },
+    "modifier.remove": {
+      "word": "removeModifier",
+      "doc": "Remove a modifier"
+    },
+    "modifier.apply": {
+      "word": "applyModifier",
+      "doc": "Bake a modifier into the mesh"
+    },
+    "modifier.move": {
+      "word": "moveModifier",
+      "doc": "Reorder the modifier stack"
+    },
+    "material.paint": {
+      "word": "paint",
+      "doc": "Make a material and put it on the object in one step",
+      "example": [
+        "paint pillar \"#C0392B\""
+      ]
+    },
+    "material.create": {
+      "word": "createMaterial",
+      "doc": "Create a material",
+      "example": [
+        "createMaterial \"Clay\" \"#C0392B\""
+      ]
+    },
+    "material.set": {
+      "word": "setMaterial",
+      "doc": "Change an existing material"
+    },
+    "material.assign": {
+      "word": "assignMaterial",
+      "doc": "Give an existing material to an object"
+    },
+    "material.list": {
+      "word": "listMaterials",
+      "doc": "List every material in the file"
+    },
+    "material.remove": {
+      "word": "removeMaterial",
+      "doc": "Delete a material"
+    },
+    "anim.range": {
+      "word": "frameRange",
+      "doc": "From which frame to which frame",
+      "example": [
+        "frameRange 1 48"
+      ]
+    },
+    "anim.frame": {
+      "word": "goToFrame",
+      "doc": "Jump the timeline to a frame",
+      "example": [
+        "goToFrame 12"
+      ]
+    },
+    "anim.keyLocation": {
+      "word": "keyLocation",
+      "doc": "Key a position",
+      "example": [
+        "keyLocation ball 12 [0 0 4]"
+      ]
+    },
+    "anim.keyRotation": {
+      "word": "keyRotation",
+      "doc": "Key a rotation (degrees)"
+    },
+    "anim.keyScale": {
+      "word": "keyScale",
+      "doc": "Key a scale"
+    },
+    "anim.key": {
+      "word": "keyProperty",
+      "doc": "Key any Blender property (advanced)"
+    },
+    "anim.keys": {
+      "word": "listKeys",
+      "doc": "List the animation curves of an object"
+    },
+    "anim.clear": {
+      "word": "clearAnimation",
+      "doc": "Wipe the animation off an object"
+    },
+    "anim.marker": {
+      "word": "addMarker",
+      "doc": "Drop a marker on the timeline",
+      "example": [
+        "addMarker \"landing\" 24"
+      ]
+    },
+    "anim.interpolation": {
+      "word": "interpolation",
+      "doc": "Change how keys interpolate",
+      "example": [
+        "interpolation ball \"LINEAR\""
+      ]
+    },
+    "render.engine": {
+      "word": "renderEngine",
+      "doc": "Pick the engine and the sample count",
+      "example": [
+        "renderEngine \"eevee\" 32"
+      ]
+    },
+    "render.resolution": {
+      "word": "resolution",
+      "doc": "Output size",
+      "example": [
+        "resolution 1920 1080"
+      ]
+    },
+    "render.output": {
+      "word": "outputTo",
+      "doc": "Where the image goes",
+      "example": [
+        "outputTo \"/tmp/preview.png\""
+      ]
+    },
+    "render.camera": {
+      "word": "setCamera",
+      "doc": "Where the camera sits and what it looks at",
+      "example": [
+        "setCamera [7 -7 4] [0 0 1.5]"
+      ]
+    },
+    "render.light": {
+      "word": "addLight",
+      "doc": "Add a lamp",
+      "example": [
+        "addLight \"area\" [4 -4 6] 900"
+      ]
+    },
+    "render.world": {
+      "word": "worldBackground",
+      "doc": "Background colour and ambient strength"
+    },
+    "render.still": {
+      "word": "renderStill",
+      "doc": "Render this frame to disk"
+    },
+    "render.animation": {
+      "word": "renderAnimation",
+      "doc": "Render the whole animation"
+    },
+    "event.list": {
+      "word": "eventList",
+      "doc": "Which events exist, which are hooked up"
+    },
+    "event.clear": {
+      "word": "clearEvents",
+      "doc": "Unhook every event"
+    },
+    "event.on": {
+      "word": "eventOn",
+      "doc": "(internal)"
+    },
+    "event.off": {
+      "word": "eventOff",
+      "doc": "(internal)"
+    },
+    "event.emit": {
+      "word": "eventEmit",
+      "doc": "(internal)"
+    }
+  }
+}

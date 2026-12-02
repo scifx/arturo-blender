@@ -1,0 +1,21 @@
+; pyart bug 复现：管道下游的 .属性:值 会被当成位置参数吃掉
+;
+;   arturo repro.art
+;   python3 -c "import sys;sys.path.insert(0,'<pyart 目录>');\
+;   from arturo import Interpreter;Interpreter().exec(open('repro.art').read())"
+;
+; 官方 Arturo 0.10.1-dev+43 三行都是 b = [1 2 3]；
+; pyart ddcbb33 的第 2、3 行会变成 b = 99，且属性全是 null。
+
+f: function [a b][
+    print ["  b =" b "| .x =" attr 'x "| .y =" attr 'y]
+]
+
+print "1. 无管道，单属性      （期望 b = [1 2 3] | .x = 99  | .y = null）"
+f.x:99 "A" [1 2 3]
+
+print "2. 有管道，单属性      （期望 b = [1 2 3] | .x = 99  | .y = null）"
+"A" | f.x:99 [1 2 3]
+
+print "3. 有管道，链式属性    （期望 b = [1 2 3] | .x = 99  | .y = 7）"
+"A" | f.x:99.y:7 [1 2 3]
