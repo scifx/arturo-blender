@@ -35,8 +35,13 @@ def main(argv=None) -> int:
         try:
             interp.exec(argv[1])
         except ArturoError as exc:
-            print(f"{exc.kind}: {exc.message}", file=sys.stderr)
+            _report_error(exc)
             return 1
+        except Exception as exc:  # noqa: BLE001 - syntax errors included
+            _report_error_any(exc)
+            return 1
+        finally:
+            _flush_stores(interp)
         return 0
 
     path = argv[0]
@@ -50,9 +55,44 @@ def main(argv=None) -> int:
         print(f"error: file not found: {missing}", file=sys.stderr)
         return 1
     except ArturoError as exc:
-        print(f"{exc.kind}: {exc.message}", file=sys.stderr)
+        _report_error(exc, path)
         return 1
+    except Exception as exc:  # noqa: BLE001 - syntax errors included
+        _report_error_any(exc, path)
+        return 1
+    finally:
+        _flush_stores(interp)
     return 0
+
+
+def _report_error_any(exc, path=None) -> None:
+    """Render a non-``ArturoError`` (a syntax error, an internal failure)
+    through the same error box instead of dumping a Python traceback."""
+    from .errors import format_for_stderr
+
+    print(format_for_stderr(exc, path=path), file=sys.stderr)
+
+
+def _report_error(exc, path=None) -> None:
+    """Print an uncaught error the way the reference CLI does."""
+    from .errors import render_error
+
+    print(render_error(exc.kind, exc.message, path=path,
+                       line=getattr(exc, "line", 0) or 0,
+                       hint=getattr(exc, "hint", "") or ""), file=sys.stderr)
+
+
+def _flush_stores(interp=None) -> None:
+    """Run pending event handlers and save deferred stores before exiting."""
+    try:
+        if interp is not None:
+            interp.finish()
+        else:
+            from .builtins.databases import save_pending_stores
+
+            save_pending_stores()
+    except Exception:  # never mask the program's own result/error
+        pass
 
 
 if __name__ == "__main__":  # pragma: no cover

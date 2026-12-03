@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""从 REGISTRY + 词表生成词典文档。
+
+产出三样东西，用途不同：
+
+  docs/词典/README.md      模块索引，先看这个
+  docs/词典/<模块>.md      每个模块一份，人翻阅用
+  docs/词典/词典.json      一份扁平的全量索引，给 AI / 脚本查
+
+**唯一真源是 `tools/authoring/*.py` 和 `ops/*.py` 里的 `@op`。**
+这里只负责把它们摆出来，所以别手改生成的文件 —— 改了下次就没了。
+
+    python3 tools/gen_docs.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "addon"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
+
+from arturo_blender.core.registry import REGISTRY  # noqa: E402
+
+OUT = os.path.join(ROOT, "docs", "词典")
+
+# 模块怎么分组、怎么排序、怎么介绍。
+# 分组按「干活时想到的类别」，不是按源码文件 —— 源码里 mesh 有 38 个词，
+# 一股脑列出来没人看得下去，所以拆成「建模型」和「改网格」两段。
+GROUPS = [
+    ("01-场景与物体", ["scene", "object", "collection"],
+     "场景里有什么、物体在哪、怎么找怎么选怎么归类。\n"
+     "**批量操作的入口几乎都在这里** —— `找物体` 支持通配符，"
+     "拿到的一批东西可以直接喂给后面的词。"),
+    ("02-建模型", ["mesh.cube", "mesh.sphere", "mesh.plane", "mesh.cylinder",
+                   "mesh.cone", "mesh.torus", "mesh.circle", "mesh.grid",
+                   "mesh.monkey", "mesh.empty", "mesh.text", "mesh.curve",
+                   "mesh.fromData"],
+     "从无到有造几何体。参数一律是**米**和**度**，不是弧度。"),
+    ("03-改网格", ["mesh", "meshedit"],
+     "已经有了网格，改它的点线面：选面、挤出、内插、细分、合并……\n"
+     "选择类的词返回 `数量`，不叫「面数」—— 因为同一个词也能选点和边。"),
+    ("04-修改器", ["modifier"],
+     "Blender 的修改器栈。加上去的修改器不改原网格，随时能删、能调顺序。\n"
+     "`立即应用` 这个选项是把它烙进网格，之后就改不回去了。"),
+    ("05-材质与渲染", ["material", "render"],
+     "上色、调粗糙度金属度，布灯、架相机、出图。"),
+    ("06-动画与时间", ["anim"],
+     "关键帧、帧范围、插值方式。\n"
+     "**时间在 Blender 里只存帧，不存秒** —— 要秒数用 `当前`，它替你除了帧率。"),
+    ("07-物理与约束", ["rigidbody", "constraint"],
+     "刚体、刚体约束（会断的那种）、物体约束（29 种，跟随/限制/追踪）。\n"
+     "刚体没有数据 API，底下只能走 `bpy.ops`，所以这些词替你办了脏活。\n"
+     "**物理的结果只落在世界坐标上** —— 读 `查看物体\\\\世界位置`，不是 `\\\\位置`。"),
+    ("08-事件", ["event"],
+     "帧变化、渲染完成这类事件的订阅与触发。"),
+    ("09-系统", ["sys"],
+     "日志、撤销点、连接检查、词表自查。"),
+]
+
+TYPE_ZH = {
+    "objects": "一批物体", "object": "物体", "string": "文本", "int": "整数",
+    "number": "数字", "bool": "开关", "block": "列表", "dict": "字典",
+    "any": "任意", "vector": "三个数", "color": "颜色",
+}
+
+
+def zh_type(t: str) -> str:
+    return TYPE_ZH.get(t, t)
+
+
+def load_vocab(locale: str) -> dict:
+    p = os.path.join(ROOT, "addon", "arturo_blender", "vocab", f"{locale}.json")
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def group_of(op_id: str) -> str:
+    """op 落到哪一组。先按全名精确匹配，再按模块前缀。"""
+    module = op_id.split(".")[0]
+    for name, keys, _intro in GROUPS:
+        if op_id in keys:
+            return name
+    for name, keys, _intro in GROUPS:
+        if module in keys:
+            return name
+    return "09-系统"
+
+
+def collect() -> dict:
+    zh = load_vocab("zh-Hans")
+    en = load_vocab("en")
+    rows = []
+    for op_id in sorted(REGISTRY):
+        op = REGISTRY[op_id]
+        zh_entry = zh["ops"].get(op_id, {})
+        en_entry = en["ops"].get(op_id, {})
+        params = zh.get("paramWords", {})
+        fields = zh.get("fields", {})
+
+        def pw(name: str, _entry=zh_entry) -> str:
+            # 查名顺序必须跟运行时（vocab.param_word）一模一样：
+            # **先看这个词自己的 params 覆盖**，再退到包级 paramWords。
+            # 漏了前一步的话，凡是用了 OVERRIDE 的词，文档上印的属性名
+            # 跟实际能用的名字对不上 —— 而属性名写错是**静默失效**，
+            # 照着文档抄的人只会看到「这个选项没反应」。
+            per_op = (_entry.get("params") or {}).get(name)
+            return per_op or params.get(name, name)
+
+        rows.append({
+            "id": op_id,
+            "组": group_of(op_id),
+            "词": zh_entry.get("word", op_id),
+            "word": en_entry.get("word", op_id),
+            "说明": zh_entry.get("doc", op.doc or ""),
+            "参数": [{"名": pw(a.name), "name": a.name, "类型": zh_type(a.type),
+                      "说明": a.doc or ""} for a in op.args],
+            "属性": [{"名": pw(o.name), "name": o.name, "类型": zh_type(o.type),
+                      "默认": o.default, "说明": o.doc or ""} for o in op.opts],
+            "返回": op.returns,
+            "例子": list(op.examples or ()),
+            "返回字段": fields,
+        })
+    return {"rows": rows, "zh": zh, "en": en}
+
+
+def usage(row: dict) -> str:
+    """一行用法示意：词 参数… .属性:"""
+    bits = [row["词"]]
+    bits += [f"<{a['名']}>" for a in row["参数"]]
+    bits += [f".{o['名']}:" for o in row["属性"]]
+    return " ".join(bits)
+
+
+def md_for_group(name: str, intro: str, rows: list) -> str:
+    out = [f"# {name[3:]}", "", intro, "",
+           f"共 **{len(rows)}** 个词。", "",
+           "> 自动生成，别手改 —— 改 `tools/authoring/zh.py` 或 `ops/*.py` 里的 `@op`，"
+           "再跑 `python3 tools/gen_docs.py`。", "",
+           "| 词 | 用法 | 做什么 |", "| --- | --- | --- |"]
+    for r in rows:
+        doc = r["说明"].replace("\n", " ").replace("|", "\\|")
+        out.append(f"| **{r['词']}** | `{usage(r)}` | {doc} |")
+    out += ["", "---", ""]
+
+    for r in rows:
+        out.append(f"## {r['词']}")
+        out.append("")
+        out.append(r["说明"])
+        out.append("")
+        out.append(f"```\n{usage(r)}\n```")
+        out.append("")
+        if r["参数"]:
+            out.append("**参数**（按顺序写，不能省）")
+            out.append("")
+            out.append("| 位置 | 名字 | 类型 | 说明 |")
+            out.append("| --- | --- | --- | --- |")
+            for i, a in enumerate(r["参数"], 1):
+                out.append(f"| {i} | {a['名']} | {a['类型']} | {a['说明']} |")
+            out.append("")
+        if r["属性"]:
+            out.append("**属性**（可选，写在最后一个参数**之前**）")
+            out.append("")
+            out.append("| 属性 | 类型 | 不写时 | 说明 |")
+            out.append("| --- | --- | --- | --- |")
+            for o in r["属性"]:
+                d = "—" if o["默认"] is None else f"`{o['默认']}`"
+                out.append(f"| `.{o['名']}:` | {o['类型']} | {d} | {o['说明']} |")
+            out.append("")
+        if r["例子"]:
+            out.append("**例子**")
+            out.append("")
+            out.append("```arturo")
+            out += list(r["例子"])
+            out.append("```")
+            out.append("")
+        out.append(f"<sub>英文 `{r['word']}` · 返回 `{r['返回']}` · id `{r['id']}`</sub>")
+        out.append("")
+    return "\n".join(out)
+
+
+def main() -> int:
+    data = collect()
+    rows = data["rows"]
+    os.makedirs(OUT, exist_ok=True)
+
+    by_group: dict[str, list] = {}
+    for r in rows:
+        by_group.setdefault(r["组"], []).append(r)
+
+    # ---- 每个模块一份 md ----
+    for name, _keys, intro in GROUPS:
+        group_rows = sorted(by_group.get(name, []), key=lambda r: r["词"])
+        if not group_rows:
+            continue
+        with open(os.path.join(OUT, f"{name}.md"), "w", encoding="utf-8") as fh:
+            fh.write(md_for_group(name, intro, group_rows))
+
+    # ---- 索引 ----
+    idx = ["# 词典", "",
+           f"**{len(rows)} 个词**，按干活时会想到的类别分成 "
+           f"{len([g for g in GROUPS if by_group.get(g[0])])} 组。", "",
+           "每个词条都有：参数表、属性表（含不写时的默认值）、能直接抄的例子。",
+           "",
+           "| 模块 | 词数 | 装了什么 |", "| --- | --- | --- |"]
+    for name, _keys, intro in GROUPS:
+        group_rows = by_group.get(name, [])
+        if not group_rows:
+            continue
+        first = intro.split("\n")[0].replace("**", "")
+        idx.append(f"| [{name[3:]}]({name}.md) | {len(group_rows)} | {first} |")
+    idx += ["", "## 机器读的那份", "",
+            "`词典.json` 是同一批数据的扁平版，给 AI 和脚本用：",
+            "",
+            "```json",
+            '{ "id": "rigidbody.enable", "词": "刚体开关",',
+            '  "参数": [...], "属性": [...], "例子": [...] }',
+            "```", "",
+            "## 想加词、改词", "",
+            "翻 [`_审阅.md`](_审阅.md) —— 全部词挤在一张表里，一屏能扫完几十个。",
+            "看着别扭的、少了的、名字不顺口的，直接在那份文件里标出来就行。", "",
+            "---", "",
+            "> 整个文件夹是 `python3 tools/gen_docs.py` 生成的，别手改。",
+            "> 词名和说明改 `tools/authoring/zh.py`；参数、属性、例子改 `ops/*.py` 里的 `@op`。",
+            ""]
+    with open(os.path.join(OUT, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(idx))
+
+    # ---- 审阅用的紧凑总表 ----
+    rev = ["# 审阅表", "",
+           "全部词一张表，专门给「扫一遍看看哪里别扭」用。",
+           "觉得某个词该改名、该删、或者缺了什么，在**备注**列直接写。", "",
+           f"共 {len(rows)} 个词。", "",
+           "| 组 | 词 | 用法 | 做什么 | 备注 |",
+           "| --- | --- | --- | --- | --- |"]
+    for name, _keys, _intro in GROUPS:
+        for r in sorted(by_group.get(name, []), key=lambda r: r["词"]):
+            doc = r["说明"].split("\n")[0].replace("|", "\\|")
+            if len(doc) > 38:
+                doc = doc[:37] + "…"
+            rev.append(f"| {name[3:]} | **{r['词']}** | `{usage(r)}` | {doc} |  |")
+    rev += ["", "## 还缺什么", "",
+            "想到但现在没有的词，写在这儿：", "",
+            "| 想要的词 | 用来干什么 | 现在只能怎么绕 |",
+            "| --- | --- | --- |",
+            "|  |  |  |", ""]
+    with open(os.path.join(OUT, "_审阅.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(rev))
+
+    # ---- JSON ----
+    flat = []
+    for r in rows:
+        flat.append({k: v for k, v in r.items() if k != "返回字段"})
+    payload = {
+        "版本": "由 tools/gen_docs.py 生成",
+        "词数": len(flat),
+        "分组": [{"名": n[3:], "文件": f"{n}.md",
+                  "词数": len(by_group.get(n, []))}
+                 for n, _k, _i in GROUPS if by_group.get(n)],
+        "返回字段译名": data["zh"].get("fields", {}),
+        "参数译名": data["zh"].get("paramWords", {}),
+        "词": flat,
+    }
+    with open(os.path.join(OUT, "词典.json"), "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=1)
+
+    print(f"✓ docs/词典/  {len(rows)} 个词 · "
+          f"{len([g for g in GROUPS if by_group.get(g[0])])} 个模块文件 + 索引 + 审阅表 + JSON")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

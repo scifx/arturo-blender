@@ -60,10 +60,14 @@ def _from_python(data) -> V.Value:
     return V.String(str(data))
 
 
-def value_to_json(value: V.Value, indent=None) -> str:
+def value_to_json(value: V.Value, indent=None, compact=False) -> str:
     import json
 
-    return json.dumps(_to_python(value), indent=indent, ensure_ascii=False)
+    # upstream `.compact` uses md4c-style tight separators: `{"a":1,"b":2}`,
+    # while the default writer matches `json.dumps(indent=...)` spacing
+    separators = (",", ":") if compact else None
+    return json.dumps(_to_python(value), indent=indent, ensure_ascii=False,
+                      separators=separators)
 
 
 def _to_python(value: V.Value):
@@ -82,6 +86,11 @@ def _to_python(value: V.Value):
         return [_to_python(x) for x in value.data]
     if k in ("dictionary", "object"):
         return {key: _to_python(val) for key, val in value.data.items()}
+    if k in ("function", "block"):
+        # upstream's JSON writer emits `null` for anything it has no JSON form
+        # for (`write.json.compact @[... function [x][x]]` -> `...,null]`)
+        if k == "function":
+            return None
     return V.to_string(value)
 
 

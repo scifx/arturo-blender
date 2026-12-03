@@ -99,6 +99,9 @@ def run_suite(args) -> None:
         ("06-workflow.en.art", "en"),
         ("07-批量.art", "zh-Hans"),
         ("08-物理.art", "zh-Hans"),
+        ("13-点线面进阶.art", "zh-Hans"),
+        ("14-节点流.art", "zh-Hans"),
+        ("15-整批与层级.art", "zh-Hans"),
         # 09-12 靠 Blender 真解算刚体（逐帧 frame_set 后读 matrix_world），
         # 替身 bpy 没有物理引擎，跑了也只能得出全 false —— 放真机那关。
     ]

@@ -18,6 +18,7 @@ Nodes are evaluated in :mod:`arturo.evaluator`.
 """
 from __future__ import annotations
 
+import operator
 from typing import Dict, List, Optional
 
 from . import values as V
@@ -40,7 +41,7 @@ class Node:
     """A node of the generated tree."""
 
     __slots__ = ("kind", "children", "parent", "params", "arity", "value", "name",
-                 "cache", "fast", "meta", "captured")
+                 "cache", "fast", "meta", "captured", "alias_target", "bound_fn", "ln")
 
     def __init__(self, kind: str, arity: int = -1, value=None, name: str = ""):
         self.kind = kind
@@ -50,10 +51,18 @@ class Node:
         self.cache = None
         self.fast = None
         self.meta = None
+        #: set on a call node produced by a symbol alias (`@` -> `array`)
+        self.alias_target = None
+        #: function captured while the tree was generated (upstream's
+        #: ``getCallNode(..., fun=symfunc)``): later rebindings of the name do
+        #: not change what this call invokes
+        self.bound_fn = None
         self.arity = arity
         self.value = value
         self.name = name
         self.captured = None
+        #: source line of the item this node was built from (0 = unknown)
+        self.ln = 0
 
     # -- tree helpers ----------------------------------------------------
     def add_child(self, child: "Node") -> None:
@@ -108,6 +117,16 @@ class AstBuilder:
         # ``this`` symbol from its table (a method body may be compiled on
         # first call, while the receiver is live).
         self.context_this = getattr(ctx, 'this_obj', None) if ctx is not None else None
+        #: names bound only while this block is being translated (iterator
+        #: parameters, upstream's lazily built `evalIteratorBody`).  They are
+        #: already in the symbol table, so a path through them *can* resolve -
+        #: but the value is provisional, so the tree is never shared.
+        self.build_params = set(getattr(ctx, "build_params", ()) or ())
+        #: names that are definitely *not* values yet
+        self.runtime_names = set(getattr(ctx, "runtime_names", ()) or ())
+        #: builtins shadowed by a plain value while this tree was built; the
+        #: evaluator drops the cached tree as soon as one of them changes
+        self.shadowed = set(getattr(ctx, "shadowed", None) or ())
         # TmpArities: a *snapshot* of every callable's arity, exactly like
         # Arturo's ``generateAst`` does.  Entries are removed as soon as a name
         # is (re)defined as a plain value, which is what makes
@@ -144,7 +163,23 @@ class AstBuilder:
 
     # -- helpers ---------------------------------------------------------
     def _arity_of(self, name: str) -> int:
-        return self.arities.get(name, -1)
+        arity = self.arities.get(name, -1)
+        if name in self.build_params:
+            # an iterator parameter is being bound to this name while the body
+            # is translated: reads refer to the value, not to the function the
+            # name may also denote (`loop [1 2] 'size [print size]`)
+            return -1
+        if arity == -1 or self.context_syms is None:
+            return arity
+        bound = self.context_syms.get(name, MISSING)
+        if bound is MISSING or isinstance(bound, V.Function):
+            return arity
+        # a name that is a plain value at build time shadows the builtin
+        # (upstream: `GetSym` returns the value, so the AST emits a variable
+        # instead of a call - this is what makes `array: 1` turn `@[1]` into
+        # a reference to that value)
+        self.shadowed.add(name)
+        return -1
 
     def _is_infix_symbol(self, value: V.Value) -> bool:
         return (isinstance(value, V.Symbol)
@@ -154,8 +189,11 @@ class AstBuilder:
     def _rewind(self, target: Node, optimize: bool = False,
                 clear_pipes: bool = True) -> Node:
         while target.kind in ("call", "store", "attribute", "invokef", "invokem") and target.params == target.arity:
-            if optimize and target.kind == "store":
-                self._update_arities(target)
+            if optimize:
+                if target.kind == "store":
+                    self._update_arities(target)
+                else:
+                    _fold_constant_call(target)
             target = target.parent
         if clear_pipes and target is not None and target.parent is None:
             # statement boundary: a pipe must not leak attributes into the
@@ -180,10 +218,16 @@ class AstBuilder:
         # read it as a variable, exactly like upstream's newVariable
         return self._add_terminal(target, Node("variable", 0, value=V.Word(name)))
 
+    def _note_line(self, node: Node) -> Node:
+        """Remember the source line of the item currently being processed."""
+        if node.ln == 0 and 0 <= self.i < self.n:
+            node.ln = getattr(self.block.data[self.i], "ln", 0) or 0
+        return node
+
     def _add_call(self, target: Node, name: str, arity: int = -1) -> Node:
         if arity == -1:
             arity = self._arity_of(name)
-        node = Node("call", arity, name=name)
+        node = self._note_line(Node("call", arity, name=name))
         if node.arity != 0:
             target.add_child(node)
             return node
@@ -235,7 +279,7 @@ class AstBuilder:
         return target
 
     def _add_store(self, target: Node, val: V.Label) -> Node:
-        node = Node("store", 1, value=val)
+        node = self._note_line(Node("store", 1, value=val))
         target.add_child(node)
         return node
 
@@ -294,12 +338,27 @@ class AstBuilder:
         base = parts[0]
         if not isinstance(base, V.Word):
             return None
+        if base.data in self.runtime_names:
+            # an iterator parameter / ``do``-bound name: its value only exists
+            # once the block runs, so the path must stay dynamic
+            return None
         if self.context_this is not None and base.data == "this":
             cur = self.context_this
         else:
             cur = self.context_syms.get(base.data, MISSING)
+        if cur is MISSING and len(parts) > 1:
+            # a path through an object is dynamic: the receiver is a distinct
+            # *value* (upstream tracks every object under its own id), so the
+            # member only exists once that value does. Resolving it statically
+            # would bake a method lookup into the shared tree even when the
+            # name is later reused for something else.
+            return None
         if cur is MISSING:
-            fn = self.library.lookup(base.data)
+            # a builtin of that name is only a *fallback* for a bare name;
+            # a path (`c\add`) must resolve through the object's prototype.
+            # Upstream resolves the path base from its symbol table, where a
+            # bound value always wins over the builtin.
+            fn = self.library.lookup(base.data) if len(parts) == 1 else None
             cur = fn if fn is not None else MISSING
         if cur is MISSING:
             return None
@@ -360,7 +419,17 @@ class AstBuilder:
     def _add_callable_path(self, target: Node, parts, fn) -> Node:
         is_method = bool(getattr(fn, "is_method", False))
         kind = "invokem" if is_method else "invokef"
-        node = Node(kind, fn.arity + (2 if is_method else 1), name=fn.name)
+        # upstream: `methodInvocation = newCallNode(BuiltinCall, ar + 1)`
+        # then `addChild(fn)` and (methods) `addChild(receiver)`.
+        #   function -> arity ar, 1 constant + ar arguments
+        #   method   -> arity ar+1, 1 constant + 1 receiver + ar arguments
+        # `--` only once `ar >= limitArity`, i.e. ar >= 1 for a function and
+        # ar >= 2 for a method (memory of `this` counts): a zero-argument
+        # method is a *terminal* that runs on its own.
+        if is_method:
+            node = Node(kind, fn.arity + 2, name=fn.name)
+        else:
+            node = Node(kind, fn.arity + 1, name=fn.name)
         node.add_child(self._constant(fn))
         if is_method:
             node.add_child(self._build_get_chain(parts[:-1]))
@@ -407,8 +476,28 @@ class AstBuilder:
             sub_root = Node("root", -1)
             saved = (self.block, self.n, self.i)
             consumed = self._process_block(sub_root, sub, stop_at_statement=True)
+            # A path that only resolves at runtime (`c\grow`, when `c` does not
+            # exist yet at compile time) compiles to a *saturated* `get`, so
+            # the scan stops before its argument.  If the next item is a
+            # literal, the path was a call waiting for arguments: pull them in
+            # (`do -> c\grow 5` must keep the `5`).
+            while (consumed < len(items)
+                   and items[consumed].kind not in ("word", "label", "symbol",
+                                                    "path", "pathlabel",
+                                                    "attribute", "attributelabel")
+                   and sub_root.children
+                   and sub_root.children[-1].kind == "call"
+                   and sub_root.children[-1].name == "get"):
+                consumed += 1
             self.block, self.n, self.i = saved
         arrow = V.Block(items[:consumed])
+        # the captured statement was only *scanned* above (to learn how much
+        # of it belongs to the arrow), not compiled: `_process_block` on a
+        # throw-away root does not attach a tree.  Make sure the block carries
+        # no cached tree from that scan - a block handed to `do` / a method
+        # must be built when it actually runs, with the symbols that exist
+        # *then* (`do -> c\grow 5` where `c` is created later).
+        arrow._tree_key = None
         node = self._constant(arrow)
         target = self._rewind(target)
         target, _ = self._add_potential_infix(target)
@@ -424,16 +513,41 @@ class AstBuilder:
         subblock: List[V.Value] = []
 
         if isinstance(nxt, V.Block):
-            idx = 0
             found = 0
-            for item in nxt.data:
-                if isinstance(item, V.Symbol) and item.data == "&":
-                    arg = V.Word("_" + str(found))
-                    argblock.append(arg)
-                    subblock.append(arg)
-                    found += 1
-                else:
-                    subblock.append(item)
+
+            def replace_ampersands(items, counter):
+                """Replace `&` with `_0`, `_1`, ... (upstream ast.nim).
+
+                Nested blocks/inlines take part too - except the block of
+                another `=>`, which brings its own arguments.
+                """
+                out = []
+                idx = 0
+                while idx < len(items):
+                    item = items[idx]
+                    if isinstance(item, V.Symbol) and item.data == "&":
+                        arg = V.Word("_" + str(counter[0]))
+                        argblock.append(arg)
+                        out.append(arg)
+                        counter[0] += 1
+                    elif (isinstance(item, (V.Block, V.Inline))
+                          and not (idx > 0 and isinstance(items[idx - 1], V.Symbol)
+                                   and items[idx - 1].data == "=>")):
+                        before = counter[0]
+                        replaced = replace_ampersands(item.data, counter)
+                        if counter[0] == before:
+                            out.append(item)
+                        else:
+                            new_item = (V.Block(replaced) if isinstance(item, V.Block)
+                                        else V.Inline(replaced))
+                            new_item.ln = getattr(item, "ln", 0)
+                            out.append(new_item)
+                    else:
+                        out.append(item)
+                    idx += 1
+                return out
+
+            subblock = replace_ampersands(nxt.data, [0])
         else:
             subblock = [nxt]
             if isinstance(nxt, V.Word):
@@ -600,11 +714,39 @@ class AstBuilder:
                     else:
                         alias = INFIX_ALIASES.get(sym) or PREFIX_ALIASES.get(sym)
                         if alias is not None:
-                            arity = self._arity_of(alias)
-                            if arity != -1:
-                                current = self._add_call(current, alias, arity)
+                            # upstream (ast.nim, Symbol branch) resolves the
+                            # alias through ``GetSym`` *once*, while the tree is
+                            # being generated: a target that is a function at
+                            # that moment becomes a plain call node (bound to
+                            # that function), anything else becomes a variable
+                            # reference.  Later rebindings do not matter - the
+                            # tree already committed to one or the other, which
+                            # is why `do [ array: 1 ]` does not turn an
+                            # already-compiled `@[1 2]` into the value `1`.
+                            target = self.context_syms.get(alias, MISSING)
+                            if target is MISSING:
+                                target = self.library.lookup(alias)
+                            if isinstance(target, V.Function):
+                                # upstream's getCallNode takes the arity of
+                                # the captured function (`fn.arity`), not the
+                                # TmpArities snapshot: a preceding `array: 1`
+                                # in the same block does not turn a later
+                                # `@[3 4]` into a variable read
+                                arity = target.arity
+                                if arity != -1:
+                                    current = self._add_call(current, alias, arity)
+                                    # upstream binds the function into the
+                                    # node while the tree is generated
+                                    current.bound_fn = target
+                                else:
+                                    # the name is a value that shadows the
+                                    # builtin right now: a variable read
+                                    node = Node("variable", 0, value=V.Word(alias))
+                                    current = self._add_terminal(current, node)
                             else:
-                                current = self._add_terminal(current, self._constant(item))
+                                node = Node("variable", 0, value=V.Word(alias))
+                                node.name = "auto"     # call it if it is a function
+                                current = self._add_terminal(current, node)
                         else:
                             current = self._add_terminal(current, self._constant(item))
             else:
@@ -615,7 +757,15 @@ class AstBuilder:
             self.i += 1
             consumed = self.i
             if stop_at_statement and current is root and root.children:
-                break
+                # A statement is only finished once the nodes at the root are
+                # *saturated*.  `c\grow 5` compiles to an `invokem` that is
+                # still waiting for its argument, and that argument lands on
+                # the (open) invokem, not on the root - so `current is root`
+                # alone would stop after `c\grow` and leave `5` outside the
+                # arrow block (`do -> c\grow 5` lost its argument).
+                if all(child.params >= child.arity or child.arity < 0
+                       for child in root.children):
+                    break
 
         self.block, self.n, self.i = saved_state
         return consumed
@@ -681,6 +831,73 @@ _INT_SPEC = {
 }
 
 
+#: upstream's constant-folding optimisations (``ast.nim``): when both operands
+#: of an arithmetic call are constants, the call node becomes the result.
+#: note `div` is Arturo's *integer* division (`div 7 2` => 3), while `//`
+#: (``fdiv``) is the floating one
+_FOLDABLE = {"add": operator.add, "sub": operator.sub, "mul": operator.mul,
+             "div": operator.floordiv, "fdiv": operator.truediv,
+             "mod": operator.mod, "pow": operator.pow}
+
+
+def _fold_constant_call(node: Node) -> None:
+    """``optimizeArithmeticOp``: fold ``1 + 2`` into the constant ``3``.
+
+    Only numbers are folded (upstream folds ``{Integer,Floating}`` operands
+    with the same operator semantics), and anything that raises is left
+    alone - the runtime has to report the error instead.
+    """
+    fn = _FOLDABLE.get(node.name if node.kind == "call" else "")
+    if fn is None or len(node.children) != 2:
+        return
+    left, right = node.children
+    if left.kind != "constant" or right.kind != "constant":
+        return
+    lv, rv = left.value, right.value
+    if lv.kind not in ("integer", "floating") or rv.kind not in ("integer", "floating"):
+        return
+    try:
+        if node.name == "div":
+            # Arturo's `/` only divides integrally while *both* sides are
+            # integers: any float makes it a floating division
+            if "floating" in (lv.kind, rv.kind):
+                result = lv.data / rv.data
+            else:
+                result = lv.data // rv.data
+        else:
+            result = fn(lv.data, rv.data)
+    except Exception:      # division by zero, overflow, ...
+        return
+    if isinstance(result, bool):
+        return
+    if isinstance(result, int):
+        folded = V.Integer(result)
+    elif isinstance(result, float):
+        folded = V.Floating(result)
+    else:
+        return
+    node.kind = "constant"
+    node.name = ""
+    node.value = folded
+    node.children = []
+    node.params = node.arity = 0
+
+
+def _is_flagtrue(value) -> bool:
+    """``isTrue`` for the condition compiler: fused comparisons yield Python
+    bools, which stand for the corresponding :logical value."""
+    if value.__class__ is bool:
+        return value
+    return V.is_true(value)
+
+
+def _is_false(value) -> bool:
+    """``isFalse`` for the condition compiler (see :func:`_is_flagtrue`)."""
+    if value.__class__ is bool:
+        return not value
+    return V.is_false(value)
+
+
 def _dispatch(ev, node, name, args):
     """Resolve ``name`` and run it with already-evaluated ``args``.
 
@@ -690,12 +907,20 @@ def _dispatch(ev, node, name, args):
     compiled fast paths stay enabled inside unscoped blocks.
     """
     ctx = ev.ctx
-    fn = ctx.syms.get(name)
+    bound = node.bound_fn
+    if bound is not None:
+        # a symbol alias (`@` -> `array`) whose function was captured while
+        # the tree was generated: rebinding `array` afterwards must not
+        # redirect this call (upstream keeps the function in the call node)
+        fn = bound
+    else:
+        fn = ctx.syms.get(name)
     if fn is None or not isinstance(fn, V.Function):
-        fn = node.cache
-        if fn is None:
-            fn = ev._resolve_callable(name)
-            node.cache = fn
+        # the name is bound to a plain value (`array: 1`) or not bound at all:
+        # upstream looks the symbol up by name every time, so a non-function
+        # never falls back to the function compiled into the tree
+        fn = ev._resolve_callable(name)
+        node.cache = fn
     impl = fn.impl
     unscoped = ctx.unscoped
     if unscoped:
@@ -703,10 +928,9 @@ def _dispatch(ev, node, name, args):
     try:
         if impl is not None:
             if fn.arity >= 0 and len(args) < fn.arity:
-                raise ArturoError(
-                    "Value Error",
-                    f"Not enough parameters\nCannot perform: {name}",
-                )
+                from .errormsg import not_enough_parameters
+
+                raise not_enough_parameters(name, fn.arity)
             result = impl(ev, args)
         else:
             result = ev._call_user(fn, args, name)
@@ -731,7 +955,7 @@ class _Uncompilable(Exception):
     pass
 
 
-_INT_OPS = {"add": "+", "sub": "-", "mul": "*"}
+_INT_OPS = {"add": "+", "sub": "-", "mul": "*", "shl": "<<", "shr": ">>"}
 _CMP_OPS = {"equal?": "==", "notEqual?": "!=", "less?": "<", "greater?": ">",
             "lessOrEqual?": "<=", "greaterOrEqual?": ">="}
 _HELPER_OPS = {"div": "_int_div", "mod": "_int_mod", "pow": "_int_pow"}
@@ -957,6 +1181,142 @@ class _Compiler:
         self.close()
         return target
 
+    _INPLACE_BINOP = {"add": "+", "sub": "-", "mul": "*"}
+
+    def try_inplace_binop(self, node, target) -> bool:
+        """``add|sub|mul 'a <int-expression>``: in-place update of a ticked symbol.
+
+        These builtins write the result back through a ticked first operand
+        (``add 'a 1`` is the same as ``a: a + 1``), exactly like ``inc 'a``.
+        Covers the tee-identical integer fast cases of add/sub/mul/shl/shr
+        (via ``_INT_OPS``) and div/mod/pow (via ``_HELPER_OPS``; the helper
+        returning ``None`` falls back to the generic call, which then raises
+        Arithmetic Error for a zero divisor exactly like before).
+        The semantics are unchanged: a missing symbol still raises Name Error
+        (from ``ctx.get``), a non-integer value keeps the old generic path
+        (Floating, quantity, etc.), and ``ctx.set`` keeps the frame-undo
+        record required by in-function scope rollback.
+        """
+        name = node.name
+        children = node.children
+        if len(children) != 2 or self.hoist:
+            return False
+        left = children[0]
+        if left.kind != "constant":
+            return False
+        value = left.value
+        if type(value) is not V.Literal:
+            return False
+        symbol = value.data
+        if not _can_fuse(children[1]):
+            return False
+        self.leaf_order = []
+        self.leaf_locals = {}
+        guards: List[str] = []
+        right = self.fused(children[1], guards)
+        local = self.leaf(symbol, "Int")
+        self.emit_leaf_decls()
+        lhs = "%s.data" % local
+
+        def _finish(value_expr):
+            self.emit("%s = %s" % (target, value_expr))
+            self.emit("ctx.set(%r, %s)" % (symbol, target))
+            self.emit("ctx.last_pushed = %s" % target)
+
+        self.open("if %s:" % self.guard(guards))
+        if name in _INT_OPS:
+            _finish("Int(%s %s %s)" % (lhs, _INT_OPS[name], right))
+        else:
+            raw = self.tmp()
+            helper = _HELPER_OPS[name]
+            self.emit("%s = %s(%s, %s)" % (raw, helper, lhs, right))
+            self.open("if %s is None:" % raw)
+            self.generic_call(node, target)
+            self.close()
+            self.open("else:")
+            _finish("Int(%s)" % raw)
+            self.close()
+        self.close()
+        self.open("else:")
+        self.generic_call(node, target)
+        self.close()
+        return True
+
+    def try_inplace_neg(self, node, target) -> bool:
+        """``neg 'a``: in-place negate of a ticked integer symbol.
+
+        ``neg <expr>`` is fused as a plain integer read; a ticked operand is
+        written back through the usual ``ctx.set`` writeback path.  Anything
+        non-integer keeps the generic call.
+        """
+        children = node.children
+        if len(children) != 1 or self.hoist:
+            return False
+        first = children[0]
+        self.leaf_order = []
+        self.leaf_locals = {}
+        if first.kind == "constant" and type(first.value) is V.Literal:
+            symbol = first.value.data
+            local = self.leaf(symbol, "Int")
+            self.emit_leaf_decls()
+            self.open("if type(%s) is Int:" % local)
+            self.emit("%s = Int(-%s.data)" % (target, local))
+            self.emit("ctx.set(%r, %s)" % (symbol, target))
+            self.emit("ctx.last_pushed = %s" % target)
+            self.close()
+            self.open("else:")
+            self.generic_call(node, target)
+            self.close()
+            return True
+        if not _can_fuse(first):
+            return False
+        guards = []
+        operand = self.fused(first, guards)
+        self.emit_leaf_decls()
+        self.open("if %s:" % self.guard(guards))
+        self.emit("%s = Int(-%s)" % (target, operand))
+        self.close()
+        self.open("else:")
+        self.generic_call(node, target)
+        self.close()
+        return True
+
+    def try_incdec_store(self, node, target) -> bool:
+        """``inc 'a`` / ``dec 'a`` on a ticked symbol, inlined.
+
+        Emits the same thing the builtin produces through ``inplace`` and
+        ``ctx.set``: read the symbol once, require :integer, store the
+        incremented value back (keeping the frame-undo record ``ctx.set``
+        writes).  Anything else - a non-literal target, a non-integer value,
+        a hoisting context - falls back to the generic call, i.e. the exact
+        behavior before this fast path existed.
+        """
+        name = node.name
+        children = node.children
+        if len(children) != 1 or self.hoist:
+            return False
+        child = children[0]
+        if child.kind != "constant":
+            return False
+        value = child.value
+        if type(value) is not V.Literal:
+            return False
+        symbol = value.data
+        self.leaf_order = []
+        self.leaf_locals = {}
+        local = self.leaf(symbol, "Int")
+        self.emit_leaf_decls()
+        delta = "+" if name == "inc" else "-"
+        self.open("if type(%s) is Int:" % local)
+        self.emit("%s = Int(%s.data %s 1)" % (target, local, delta))
+        self.emit("ctx.set(%r, %s)" % (symbol, target))
+        self.emit("ctx.last_pushed = %s" % target)
+        self.close()
+        self.open("else:")
+        self.generic_call(node, target)
+        self.close()
+        return True
+
     def _modpow(self, node, guards):
         """Rewrite ``mod(pow(b, n), m)`` (also ``inc``/``add`` of a power).
 
@@ -1016,14 +1376,23 @@ class _Compiler:
         self.close()
         return True
 
-    def condition(self, node) -> str:
-        """Emit ``node`` so that its truth value is a plain Python bool."""
+    def condition(self, node, test: str = "_is_true") -> str:
+        """Emit ``node`` so that its truth value is a plain Python bool.
+
+        ``test`` names the helper used on the value the expression yields.
+        ``_is_true`` is upstream's general "not false and not null" test that
+        ``if``/``while`` use; the iterator predicates pass the strict
+        logical-flag helpers instead (``select``/``some?``: ``_is_flagtrue``,
+        ``filter``/``every?``: ``_is_false``), because upstream's
+        ``isTrue``/``isFalse`` only ever look at a :logical value's flags -
+        ``select [1 2] 'x -> x`` therefore keeps nothing.
+        """
         if (node.kind == "constant" and type(node.value) is V.Block
                 and self.trees is not None):
             # a block condition is *evaluated*, not tested as a value
             inner = self.trees(node.value)
             if len(inner.children) == 1:
-                return self.condition(inner.children[0])
+                return self.condition(inner.children[0], test)
             raise _Uncompilable("block condition")
         if (node.kind == "call" and node.name in _CMP_OPS and len(node.children) == 2
                 and _can_fuse(node.children[0]) and _can_fuse(node.children[1])):
@@ -1036,15 +1405,20 @@ class _Compiler:
             result = self.tmp()
             self.open("if %s:" % self.guard(guards))
             self.emit("%s = %s %s %s" % (result, left, _CMP_OPS[node.name], right))
+            if test != "_is_true":
+                # a comparison is a :logical value; the strict flag tests
+                # must still be applied to it (`every? ... 'x -> x = 5`
+                # looks at isFalse of the comparison, not at Python truth)
+                self.emit("%s = %s(%s)" % (result, test, result))
             self.close()
             self.open("else:")
             value = self.value(node)
-            self.emit("%s = _is_true(%s)" % (result, value))
+            self.emit("%s = %s(%s)" % (result, test, value))
             self.close()
             return result
         value = self.value(node)
         result = self.tmp()
-        self.emit("%s = _is_true(%s)" % (result, value))
+        self.emit("%s = %s(%s)" % (result, test, value))
         return result
 
     def statement(self, node) -> str:
@@ -1152,6 +1526,15 @@ class _Compiler:
         if name in _SLOW_CALLS and name not in _COMPILABLE_SLOW:
             raise _Uncompilable(name)
         target = self.tmp()
+        if name in _UNARY_OPS:
+            if self.try_incdec_store(node, target):
+                return target
+        if name in _INT_OPS or name in _HELPER_OPS:
+            if self.try_inplace_binop(node, target):
+                return target
+        if name == "neg":
+            if self.try_inplace_neg(node, target):
+                return target
         for child in children:
             if child.kind == "attribute":
                 # attributes reach the builtin through the attribute stack, so
@@ -1372,6 +1755,13 @@ def _pure(node, trees=None) -> bool:
         return False
     if name in ("return", "break", "continue"):
         return all(_pure(child, trees) for child in children)
+    if children:
+        first = children[0]
+        # a ticked first operand can be an in-place writeback target for the
+        # mutating builtins (``add 'a 1`` == ``a: a + 1``) - never hoistable
+        if first.kind == "constant" \
+                and type(first.value) in (V.Literal, V.PathLiteral):
+            return False
     if name not in _PURE_CALLS and name != "get":
         return False
     return all(_pure(child, trees) for child in children)
@@ -1525,7 +1915,9 @@ def _namespace(compiler) -> dict:
         "_dispatch": _dispatch, "_order_args": _order_args,
         "_int_div": _int_div, "_int_mod": _int_mod, "_int_pow": _int_pow,
         "_copy_value": V.copy_value, "_CONST_FROZEN": _CONST_FROZEN,
-        "_is_true": V.is_true, "_BreakSignal": _BreakSignal,
+        "_is_true": V.is_true, "_is_flagtrue": _is_flagtrue,
+        "_is_false": _is_false,
+        "_BreakSignal": _BreakSignal,
         "_ContinueSignal": _ContinueSignal, "_ReturnSignal": _ReturnSignal,
         "_to_int_fast": _to_int_fast, "_to_str_fast": _to_str_fast,
         "_loop_limit": _loop_limit, "_stmt_push": _stmt_push,
@@ -1570,8 +1962,10 @@ def _codegen_iterator(nodes, mode: str, param: str, wrap_int: bool,
         elif mode in ("every", "some"):
             for node in nodes[:-1]:
                 compiler.statement(node)
-            test = compiler.condition(nodes[-1])
-            compiler.emit(("if %s:" if mode == "some" else "if not %s:") % test)
+            # upstream: `some?` succeeds on IsTrue, `every?` fails on IsFalse
+            test = compiler.condition(nodes[-1],
+                                      "_is_flagtrue" if mode == "some" else "_is_false")
+            compiler.emit("if %s:" % test)
             compiler.depth += 1
             # plain Python bools: the caller wraps them in a Logical value
             compiler.emit("return %s" % ("True" if mode == "some" else "False"))
@@ -1579,8 +1973,10 @@ def _codegen_iterator(nodes, mode: str, param: str, wrap_int: bool,
         else:
             for node in nodes[:-1]:
                 compiler.statement(node)
-            test = compiler.condition(nodes[-1])
-            compiler.emit(("if %s:" if mode == "select" else "if not %s:") % test)
+            # upstream: `select` keeps IsTrue, `filter` keeps IsFalse
+            test = compiler.condition(nodes[-1],
+                                      "_is_flagtrue" if mode == "select" else "_is_false")
+            compiler.emit("if %s:" % test)
             compiler.depth += 1
             compiler.emit("append(it)")
             compiler.depth -= 1
@@ -1721,7 +2117,7 @@ def _compile_node(node) -> None:
 
             def _spec(ev, _p0=parts[0], _p1=parts[1], _spec=spec, _name=name,
                       _node=node):
-                if ev.ctx.syms.get(_name) is None:
+                if ev.ctx.syms.get(_name) is None and _node.alias_target is None:
                     a = _p0(ev)
                     b = _p1(ev)
                     if a is V.VOID or b is V.VOID:

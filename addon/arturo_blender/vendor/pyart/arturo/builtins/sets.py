@@ -116,12 +116,16 @@ def _difference(ev, args):
         attrs={})
 @impl("powerset")
 def _powerset(ev, args):
-    items = _set_of(args[0])
+    target, setter = inplace(ev, args[0])
+    items = _set_of(target)
     result: List[V.Value] = []
     n = len(items)
     for mask in range(1 << n):
         result.append(V.Block([items[i] for i in range(n) if mask & (1 << i)]))
-    return V.Block(result)
+    block = V.Block(result)
+    if setter:
+        setter(block)
+    return block
 
 @pymeta(args={"setA": [":block"], "setB": [":block"]}, returns=":logical",
         doc="check if given set is a subset of second set",

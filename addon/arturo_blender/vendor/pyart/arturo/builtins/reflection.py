@@ -95,7 +95,8 @@ def _date_items(dt, nanosecond=None):
 
 
 def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
-          indexed: bool, out: list, prepend: str = "", inline: bool = False) -> None:
+          indexed: bool, out: list, prepend: str = "", inline: bool = False,
+          ev=None) -> None:
     k = value.kind
     if not inline:
         out.append(_INDENT * level)
@@ -126,7 +127,7 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
         _dump_block_start(out, value, compact)
         parts = list(value.data)
         for i, child in enumerate(parts):
-            _dump(child, level + 1, i == len(parts) - 1, compact, indexed, out)
+            _dump(child, level + 1, i == len(parts) - 1, compact, indexed, out, ev=ev)
         if parts:
             out.append("\n")
         _dump_block_end(out, level, compact)
@@ -145,11 +146,15 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
         for i, child in enumerate(items):
             prep = f"[{i}] " if indexed else ""
             _dump(child, level + 1, i == len(items) - 1, compact, indexed,
-                  out, prepend=prep)
+                  out, prepend=prep, ev=ev)
         if items:
             out.append("\n")
         _dump_block_end(out, level, compact)
     elif k in ("dictionary", "environment", "object", "store"):
+        if k == "store":
+            from .databases import store_loaded
+
+            store_loaded(value, ev)
         if k == "object" and not compact:
             proto = getattr(value, "proto", None)
             tag = getattr(proto, "data", None) or "object"
@@ -166,7 +171,7 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
                     out.append(key + ": ")
                 else:
                     out.append((key + " ").ljust(max_len) + ": ")
-                _dump(val, level + 1, False, compact, indexed, out, inline=True)
+                _dump(val, level + 1, False, compact, indexed, out, inline=True, ev=ev)
         _dump_block_end(out, level, compact)
     elif k == "date":
         _dump_block_start(out, value, compact)
@@ -179,7 +184,7 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
                     out.append(key + ": ")
                 else:
                     out.append((key + " ").ljust(max_len) + ": ")
-                _dump(val, level + 1, False, compact, indexed, out, inline=True)
+                _dump(val, level + 1, False, compact, indexed, out, inline=True, ev=ev)
         _dump_block_end(out, level, compact)
     elif k == "function":
         _dump_block_start(out, value, compact)
@@ -188,8 +193,8 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
         else:
             params_block = V.Block(list(value.params))
             body = value.body if isinstance(value.body, (V.Block, V.Inline)) else V.Block([])
-            _dump(params_block, level + 1, False, compact, indexed, out)
-            _dump(body, level + 1, True, compact, indexed, out)
+            _dump(params_block, level + 1, False, compact, indexed, out, ev=ev)
+            _dump(body, level + 1, True, compact, indexed, out, ev=ev)
         out.append("\n")
         _dump_block_end(out, level, compact)
     else:
@@ -200,9 +205,9 @@ def _dump(value: V.Value, level: int, is_last: bool, compact: bool,
 
 
 def _inspect_str(value: V.Value, level: int = 0, compact: bool = False,
-                 indexed: bool = False) -> str:
+                 indexed: bool = False, ev=None) -> str:
     out: list = []
-    _dump(value, level, False, compact, indexed, out)
+    _dump(value, level, False, compact, indexed, out, ev=ev)
     return "".join(out)
 
 
@@ -263,7 +268,7 @@ def _inspect(ev, args):
     compact = attr(ev, "compact", None) is not None
     indexed = attr(ev, "index", None) is not None
     attr(ev, "muted", None)
-    write_out(ev, _inspect_str(args[0], compact=compact, indexed=indexed))
+    write_out(ev, _inspect_str(args[0], compact=compact, indexed=indexed, ev=ev))
     return VOID
 
 

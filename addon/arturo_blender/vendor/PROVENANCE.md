@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | 来源 | https://github.com/scifx/pyart |
-| 分支 | `arena/89fc1122-pyart` |
-| 提交 | `df239fec83b07168a6e1295ad547f35a46633297`（2026-12-02） |
+| 分支 | `master` |
+| 提交 | `083154588ee7064ac87d309603eac0c4eb11ce71`（2026-12-03） |
 | 许可 | MIT（与本项目的 GPL-3.0-or-later 单向兼容） |
 | 内容 | 只取了 `arturo/` 包本身；上游的 `tests/`、`benchmarks/`、`docs/`、`tools/` 没有随带 |
 | 改动 | **无。与上游该提交逐字节一致** |

@@ -17,12 +17,13 @@ from . import (  # noqa: F401
     modifier_ops,
     physics_ops,
     render_ops,
+    io_ops,
     scene_ops,
     sys_ops,
 )
 
 __all__ = [
-    "sys_ops", "scene_ops", "mesh_ops", "meshedit_ops",
+    "sys_ops", "scene_ops", "io_ops", "mesh_ops", "meshedit_ops",
     "modifier_ops", "material_ops", "anim_ops", "render_ops", "event_ops",
     "constraint_ops", "physics_ops",
 ]

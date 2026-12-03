@@ -38,14 +38,7 @@ JOINTS = {
 
 
 def _lookup(table: dict, value, field: str) -> str:
-    key = str(value).strip().lower().replace(" ", "").replace("_", "")
-    got = table.get(str(value).strip()) or table.get(key)
-    if got:
-        return got
-    canon = str(value).strip().upper().replace(" ", "_")
-    if canon in set(table.values()):
-        return canon
-    raise OpError("blender_error", detail=f"不认识的{field}：{value}")
+    return _bl.lookup(table, value, field)
 
 
 def _activate(ob):
@@ -79,6 +72,10 @@ def _rb_info(ob) -> dict:
         "rigidBody": rb.type,
         "mass": round(float(rb.mass), 6),
         "shape": rb.collision_shape,
+        # enabled = 动力学开关；kinematic = 由动画驱动、不受重力。
+        # 读得到才能确认到底设上没有。
+        "enabled": bool(getattr(rb, "enabled", True)),
+        "kinematic": bool(getattr(rb, "kinematic", False)),
     }
 
 
@@ -88,12 +85,15 @@ def _rb_info(ob) -> dict:
           O("shape", "string", None, "碰撞形状：凸包/网格/盒/球/胶囊/圆柱/圆锥/复合"),
           O("friction", "number", None, "摩擦"),
           O("bounce", "number", None, "弹性"),
-          O("margin", "number", None, "碰撞边距")),
+          O("margin", "number", None, "碰撞边距"),
+          O("enabled", "bool", None, "动力学开关；关掉就停在原地不参与解算"),
+          O("kinematic", "bool", None, "由动画驱动：自己不受重力，但推得动别人")),
     returns="any", doc="给物体装上刚体",
-    examples=("设刚体 碎块 .质量: 2.0",
+    examples=("设刚体.质量: 2.0 碎块",
               '找物体 "ground*" | 设刚体 .被动 .形状: "网格"'))
 def rigidbody_set(objects, passive=False, mass=None, shape=None,
-                  friction=None, bounce=None, margin=None):
+                  friction=None, bounce=None, margin=None,
+                  enabled=None, kinematic=None):
     obs = _bl.resolve_objects(objects)
     shp = _lookup(SHAPES, shape, "碰撞形状") if shape else None
     w, first_done = _ensure_world(obs[0])
@@ -124,6 +124,12 @@ def rigidbody_set(objects, passive=False, mass=None, shape=None,
         if margin is not None:
             rb.use_margin = True
             rb.collision_margin = float(margin)
+        # 三态：None 不碰它。这两个默认都是「开/关」里偏常用的那一侧，
+        # 写成 `if enabled:` 就会变成只能单向设置。
+        if enabled is not None:
+            rb.enabled = bool(enabled)
+        if kinematic is not None:
+            rb.kinematic = bool(kinematic)
         out.append(_rb_info(ob))
     return _bl.shaped(objects, out)
 
@@ -143,6 +149,34 @@ def _link_rigidbody(ob, w):
             _bl.bpy().ops.rigidbody.object_add()
         except Exception:  # noqa: BLE001
             pass
+
+
+@op("rigidbody.enable",
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("state", "bool", "开还是关")),
+    opts=(O("kinematic", "bool", None,
+            "顺带设「由动画驱动」：自己不受重力，但推得动别人"),),
+    returns="any",
+    doc="开关刚体的动力学。关掉的物体停在原地、不参与解算，但刚体设置还在",
+    examples=("刚体开关 碎块 false",
+              '刚体开关 (找物体 "碎块_*") true',
+              "刚体开关.由动画驱动 平台 false"))
+def rigidbody_enable(objects, state, kinematic=None):
+    # 为什么要单独一个词：整堵墙先静止站着，到某一帧再一起「活」过来，
+    # 是最常见的拍法。走「卸掉再装回」会丢掉质量/形状/摩擦这些设置，
+    # 而 enabled 只是个开关，关掉再打开什么都不丢。
+    obs = _bl.resolve_objects(objects)
+    out = []
+    for ob in obs:
+        rb = getattr(ob, "rigid_body", None)
+        if rb is None:
+            raise OpError("blender_error",
+                          detail=f"{ob.name} 身上没有刚体，先用「设刚体」装一个")
+        rb.enabled = bool(state)
+        if kinematic is not None:
+            rb.kinematic = bool(kinematic)
+        out.append(_rb_info(ob))
+    return _bl.shaped(objects, out)
 
 
 @op("rigidbody.clear", args=(A("objects", "objects", "一个或一批物体"),), opts=(),

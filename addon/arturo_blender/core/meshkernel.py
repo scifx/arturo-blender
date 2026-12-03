@@ -84,6 +84,36 @@ def face_area(verts: Sequence[Sequence[float]], face: Sequence[int]) -> float:
     return length(n) * 0.5
 
 
+def vertex_normals(verts: Sequence[Sequence[float]],
+                   faces: Sequence[Sequence[int]]) -> list:
+    """每个顶点的法线 = 相邻面法线按**面积**加权求和。
+
+    面积加权是 Blender 自己的做法：大面对朝向的影响本来就该更大，
+    不加权的话一圈小碎面会把法线拽偏。孤立点（不属于任何面）给 +Z，
+    跟 `normalize` 对零向量的兜底保持一致。
+    """
+    acc = [[0.0, 0.0, 0.0] for _ in verts]
+    for f in faces:
+        if len(f) < 3:
+            continue
+        n = face_normal(verts, f)
+        w = face_area(verts, f)
+        for vi in f:
+            acc[vi][0] += n[0] * w
+            acc[vi][1] += n[1] * w
+            acc[vi][2] += n[2] * w
+    return [list(normalize(a)) for a in acc]
+
+
+def edge_center(verts: Sequence[Sequence[float]], edge: Sequence[int]) -> Vec:
+    a, b = verts[edge[0]], verts[edge[1]]
+    return ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5)
+
+
+def edge_length(verts: Sequence[Sequence[float]], edge: Sequence[int]) -> float:
+    return length(sub(verts[edge[1]], verts[edge[0]]))
+
+
 def rotate_point(p: Sequence[float], pivot: Sequence[float],
                  axis: Sequence[float], angle_deg: float) -> Vec:
     """罗德里格旋转"""
@@ -236,6 +266,59 @@ def derive_edges(faces: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
             a, b = f[i], f[(i + 1) % m]
             seen.add((a, b) if a < b else (b, a))
     return sorted(seen)
+
+
+def edge_ring(edges: Sequence[Sequence[int]], faces: Sequence[Sequence[int]],
+              seed: int) -> list[int]:
+    """从一条种子边沿四边面拓扑找出整条边环。
+
+    每遇到四边面，就跨到与当前边不相交的对边继续走；边界和非四边面处
+    自然终止。只做拓扑遍历，不切平面——真正插入环线由 Blender 的
+    ``bmesh.ops.subdivide_edgering`` 完成。
+    """
+    if not 0 <= int(seed) < len(edges):
+        raise ValueError(f"种子边编号越界：{seed}（共 {len(edges)} 条边）")
+
+    def key(a: int, b: int) -> tuple[int, int]:
+        return (a, b) if a < b else (b, a)
+
+    edge_index = {key(int(e[0]), int(e[1])): i for i, e in enumerate(edges)}
+    edge_faces: list[list[int]] = [[] for _ in edges]
+    for fi, face in enumerate(faces):
+        for j, a in enumerate(face):
+            k = edge_index.get(key(int(a), int(face[(j + 1) % len(face)])))
+            if k is not None:
+                edge_faces[k].append(fi)
+
+    ring: set[int] = set()
+    pending = [int(seed)]
+    crossed_quad = False
+    while pending:
+        ei = pending.pop()
+        if ei in ring:
+            continue
+        linked = edge_faces[ei]
+        if len(linked) > 2:
+            raise ValueError(f"边 {ei} 非流形：连着 {len(linked)} 个面")
+        ring.add(ei)
+        ends = set(int(v) for v in edges[ei])
+        for fi in linked:
+            face = faces[fi]
+            if len(face) != 4:
+                continue
+            opposite = [int(v) for v in face if int(v) not in ends]
+            if len(opposite) != 2:
+                raise ValueError(f"面 {fi} 不是有效四边面")
+            oi = edge_index.get(key(opposite[0], opposite[1]))
+            if oi is None:
+                raise ValueError(f"面 {fi} 的对边不在网格边表中")
+            crossed_quad = True
+            if oi not in ring:
+                pending.append(oi)
+
+    if not crossed_quad:
+        raise ValueError("种子边没有相邻四边面，无法沿边环走")
+    return sorted(ring)
 
 
 def transform_verts(verts: list[list[float]], indices: Iterable[int],
@@ -490,6 +573,228 @@ def merge_by_distance(verts: list[list[float]], faces: list[tuple],
             out_faces.append(tuple(nf[:-1]))
     removed = len(verts) - len(out_verts)
     return out_verts, out_faces, removed
+
+
+def smooth_verts(verts: list[list[float]], faces: list[tuple],
+                 sel: Iterable[int] | None = None, iterations: int = 1,
+                 factor: float = 0.5) -> int:
+    """拉普拉斯平滑：每个点往邻居的平均位置挪一点。
+
+    `factor` 是挪多少（0 不动、1 直接挪到邻居中心），`iterations` 是来回几遍。
+    只动 `sel` 里的点，但**邻居可以是任何点** —— 不然选区边界会被扯出台阶。
+    """
+    if not verts or iterations < 1:
+        return 0
+    nbr: dict[int, set[int]] = {}
+    for f in faces:
+        m = len(f)
+        for i in range(m):
+            a, b = f[i], f[(i + 1) % m]
+            nbr.setdefault(a, set()).add(b)
+            nbr.setdefault(b, set()).add(a)
+    moving = sorted(set(int(i) for i in sel)) if sel is not None \
+        else list(range(len(verts)))
+    t = max(0.0, min(1.0, float(factor)))
+    for _ in range(int(iterations)):
+        snapshot = [list(v) for v in verts]
+        for i in moving:
+            ns = nbr.get(i)
+            if not ns:
+                continue
+            c = centroid([snapshot[j] for j in ns])
+            verts[i] = [snapshot[i][k] + (c[k] - snapshot[i][k]) * t
+                        for k in range(3)]
+    return len(moving)
+
+
+def join_meshes(parts: Sequence[tuple[Sequence[Sequence[float]],
+                                      Sequence[Sequence[int]]]]):
+    """把几份 (点, 面) 接成一份。点表首尾相接，面的下标跟着平移。
+
+    不做焊接 —— 挨着的两块中间会留下两层重合的点。要焊就接着调
+    `merge_by_distance`，那是另一件事，拆开才说得清。
+    """
+    out_verts: list[list[float]] = []
+    out_faces: list[tuple] = []
+    for pv, pf in parts:
+        base = len(out_verts)
+        out_verts.extend([float(c) for c in v] for v in pv)
+        out_faces.extend(tuple(base + int(i) for i in f) for f in pf)
+    return out_verts, out_faces
+
+
+def split_islands(verts: Sequence[Sequence[float]], faces: Sequence[Sequence[int]]):
+    """按连通关系把网格拆成一座座岛，每座自带紧凑的点表。
+
+    回的是 `[(点, 面), ...]`，按「最小面下标」排序 —— 这样同一个网格
+    拆出来的顺序每次都一样，脚本里拿编号取第几块才靠得住。
+    """
+    by_vert: dict[int, list[int]] = {}
+    for fi, f in enumerate(faces):
+        for v in f:
+            by_vert.setdefault(v, []).append(fi)
+    seen: set[int] = set()
+    groups: list[set[int]] = []
+    for start in range(len(faces)):
+        if start in seen:
+            continue
+        grp = {start}
+        seen.add(start)
+        stack = [start]
+        while stack:
+            fi = stack.pop()
+            for v in faces[fi]:
+                for nb in by_vert.get(v, ()):
+                    if nb not in seen:
+                        seen.add(nb)
+                        grp.add(nb)
+                        stack.append(nb)
+        groups.append(grp)
+
+    out = []
+    for grp in sorted(groups, key=min):
+        used = sorted({v for fi in grp for v in faces[fi]})
+        remap = {old: new for new, old in enumerate(used)}
+        out.append(([list(verts[i]) for i in used],
+                    [tuple(remap[v] for v in faces[fi]) for fi in sorted(grp)]))
+    return out
+
+
+def bisect(verts: list[list[float]], faces: list[tuple],
+           point: Sequence[float], normal: Sequence[float],
+           prov: dict | None = None):
+    """用一个平面把网格切开：跨过平面的面被切成两半，接缝上生成新点。
+
+    只切不删 —— 两边都留着，边界上多出一圈共用的点。这一圈点正是
+    「环切」要的东西，也是之后想拿掉半边时的干净切口。
+
+    `point` 是平面上任意一点，`normal` 是平面法线。
+    """
+    # 注意：normalize() 对零向量的既有约定是兜底成 +Z，所以得看**原始**输入。
+    # 零法线定不出平面，这里按「什么都不做」处理，不替用户猜一个方向。
+    if length(normal) < 1e-12:
+        _prov_identity(prov, len(verts), len(faces))
+        return verts, faces, 0
+    n = normalize(normal)
+    eps = 1e-7
+    d = [dot(sub(v, point), n) for v in verts]
+
+    out_verts = [list(v) for v in verts]
+    cut: dict[tuple[int, int], int] = {}
+
+    def crossing(a: int, b: int) -> int:
+        """a-b 这条边与平面的交点，同一条边只生成一次。"""
+        key = (a, b) if a < b else (b, a)
+        if key in cut:
+            return cut[key]
+        da, db = d[key[0]], d[key[1]]
+        t = 0.5 if abs(da - db) < 1e-12 else da / (da - db)
+        t = max(0.0, min(1.0, t))
+        pa, pb = verts[key[0]], verts[key[1]]
+        cut[key] = len(out_verts)
+        out_verts.append([pa[k] + (pb[k] - pa[k]) * t for k in range(3)])
+        return cut[key]
+
+    out_faces: list[tuple] = []
+    src: list[int] = []
+    n_cut = 0
+    for fi, f in enumerate(faces):
+        ds = [d[v] for v in f]
+        if all(x >= -eps for x in ds) or all(x <= eps for x in ds):
+            out_faces.append(tuple(f))      # 整个面在一侧，原样留着
+            src.append(fi)
+            continue
+        above: list[int] = []
+        below: list[int] = []
+        m = len(f)
+        for i in range(m):
+            a, b = f[i], f[(i + 1) % m]
+            da, db = d[a], d[b]
+            if da >= -eps:
+                above.append(a)
+            if da <= eps:
+                below.append(a)
+            if (da > eps and db < -eps) or (da < -eps and db > eps):
+                c = crossing(a, b)
+                above.append(c)
+                below.append(c)
+        n_cut += 1
+        for piece in (above, below):
+            # 去掉连在一起的重复点，免得切出退化面
+            clean: list[int] = []
+            for v in piece:
+                if not clean or clean[-1] != v:
+                    clean.append(v)
+            if len(clean) > 1 and clean[0] == clean[-1]:
+                clean.pop()
+            if len(clean) >= 3:
+                out_faces.append(tuple(clean))
+                src.append(fi)
+
+    if prov is not None:
+        prov["verts"] = list(range(len(verts))) + [-1] * (len(out_verts) - len(verts))
+        prov["faces"] = src
+    return out_verts, out_faces, n_cut
+
+
+def unsubdivide(verts: list[list[float]], faces: list[tuple], cell: float,
+                prov: dict | None = None):
+    """顶点聚类减面：把空间切成边长 `cell` 的格子，一格里的点并成一个。
+
+    不是 Blender 那个「反细分」的逐级还原 —— 那个只对规规矩矩的四边形网格
+    成立。这个对任何网格都能用：格子越大越糙，形状大体还在。
+    退化成一条线或一个点的面会被丢掉。
+    """
+    c = max(float(cell), 1e-9)
+    groups: dict[tuple[int, int, int], list[int]] = {}
+    for i, v in enumerate(verts):
+        key = (int(math.floor(v[0] / c)), int(math.floor(v[1] / c)),
+               int(math.floor(v[2] / c)))
+        groups.setdefault(key, []).append(i)
+
+    remap: dict[int, int] = {}
+    out_verts: list[list[float]] = []
+    src_verts: list[int] = []
+    for key in sorted(groups):
+        members = groups[key]
+        out_verts.append(list(centroid([verts[i] for i in members])))
+        src_verts.append(members[0])
+        for i in members:
+            remap[i] = len(out_verts) - 1
+
+    out_faces: list[tuple] = []
+    src_faces: list[int] = []
+    seen: set[tuple] = set()
+    for fi, f in enumerate(faces):
+        nf: list[int] = []
+        for v in f:
+            w = remap[v]
+            if not nf or nf[-1] != w:
+                nf.append(w)
+        if len(nf) > 1 and nf[0] == nf[-1]:
+            nf.pop()
+        if len(nf) < 3:
+            continue                      # 整个面塌进一格，没了
+        key = tuple(sorted(nf))
+        if key in seen:
+            continue                      # 两个面塌成同一个，留一个
+        seen.add(key)
+        out_faces.append(tuple(nf))
+        src_faces.append(fi)
+
+    if prov is not None:
+        prov["verts"] = src_verts
+        prov["faces"] = src_faces
+    return out_verts, out_faces, len(verts) - len(out_verts)
+
+
+def average_edge_length(verts: Sequence[Sequence[float]],
+                        faces: Sequence[Sequence[int]]) -> float:
+    """平均边长 —— 给「反细分几次」这种相对尺度当基准。"""
+    edges = derive_edges(faces)
+    if not edges:
+        return 0.0
+    return sum(edge_length(verts, e) for e in edges) / len(edges)
 
 
 # ------------------------------------------------------------------ 选择

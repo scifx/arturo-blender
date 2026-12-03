@@ -23,6 +23,8 @@ import os
 import sys
 import time
 
+import math
+
 import bpy  # 真的 bpy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,6 +97,12 @@ def main() -> int:
         ("10-斜坡.art", "zh-Hans"),
         ("11-约束.art", "zh-Hans"),
         ("12-免碰撞.art", "zh-Hans"),
+        ("13-点线面进阶.art", "zh-Hans"),
+        ("14-节点流.art", "zh-Hans"),
+        ("15-整批与层级.art", "zh-Hans"),
+        ("16-实机对账.art", "zh-Hans"),
+        ("17-火箭闭环.art", "zh-Hans"),
+        ("18-海巡搜救直升机.art", "zh-Hans"),
     ]
 
     for name, locale in examples:
@@ -126,6 +134,250 @@ def main() -> int:
 def verify(name: str) -> None:
     """直接检查真实 Blender 场景。"""
     d = bpy.data
+    if name.startswith("18"):
+        body = d.objects.get("SAR_Fuselage")
+        check("18 · 放样机身与主相机都在场上",
+              body is not None and d.objects.get("海鸥_产品相机") is not None)
+        if body:
+            shape = (len(body.data.vertices), len(body.data.polygons))
+            check("18 · 8 截面闭合放样为 64 点、58 面",
+                  shape == (64, 58), str(shape))
+            check("18 · 机身网格通过 Blender 自校验",
+                  body.data.validate() is False)
+            check("18 · 机身装有二级细分曲面修改器",
+                  any(m.type == "SUBSURF" and m.levels == 2
+                      for m in body.modifiers))
+        main_blades = [o for o in d.objects if o.name.startswith("SAR_MainBlade_")]
+        blade_dark = False
+        if main_blades:
+            materials = list(main_blades[0].data.materials)
+            shader = (materials[0].node_tree.nodes.get("Principled BSDF")
+                      if materials and materials[0].node_tree else None)
+            assigned = (len(materials) == 1 and all(
+                p.material_index == 0 for p in main_blades[0].data.polygons))
+            if shader:
+                base_color = shader.inputs["Base Color"].default_value
+                blade_dark = (max(float(c) for c in base_color[:3]) < 0.14
+                              and assigned
+                              and float(shader.inputs["Metallic"].default_value) < 0.35)
+        check("18 · 主旋翼各面均分配深色碳纤维材质", blade_dark)
+        tail_blades = [o for o in d.objects if o.name.startswith("SAR_TailBlade_")]
+        windows = [o for o in d.objects if o.name.startswith("SAR_Window_")]
+        glass = d.objects.get("SAR_Windshield_Glass")
+        glass_ok = (glass is not None and len(glass.data.vertices) == 6
+                    and len(glass.data.polygons) == 2
+                    and any(m.name == "蓝黑驾驶舱玻璃" for m in glass.data.materials))
+        check("18 · 驾驶舱采用双片异形曲面蓝黑挡风玻璃", glass_ok)
+        children = [o for o in d.objects if o.parent is body] if body else []
+        check("18 · 4 片主旋翼、4 片涵道尾桨、6 扇客舱窗",
+              len(main_blades) == 4 and len(tail_blades) == 4 and len(windows) == 6,
+              f"主旋翼={len(main_blades)} 尾桨={len(tail_blades)} 舷窗={len(windows)}")
+        check("18 · 所有 SAR 零件都挂在机身层级下",
+              len(children) > 30 and all(o.name.startswith("SAR_") for o in children),
+              f"子件数={len(children)}")
+        image = os.path.join(OUT_DIR, "18-海巡搜救直升机.png")
+        check("18 · 直升机产品渲染 PNG 写盘",
+              os.path.isfile(image) and os.path.getsize(image) > 50000,
+              f"{image} ({os.path.getsize(image) if os.path.isfile(image) else 0} bytes)")
+
+    if name.startswith("17"):
+        bpy.context.view_layer.update()
+        body = d.objects.get("火箭_机身")
+        head = d.objects.get("火箭_头锥")
+        nozzle = d.objects.get("火箭_喷口")
+        coll = d.collections.get("火箭装配")
+        check("17 · 火箭机身/头锥/喷口和装配集合都在",
+              body is not None and head is not None and nozzle is not None
+              and coll is not None)
+        if body:
+            shape = (len(body.data.vertices), len(body.data.edges),
+                     len(body.data.polygons))
+            check("17 · 16 段圆柱真环切两刀：64 点、50 面",
+                  shape[0] == 64 and shape[2] == 50, str(shape))
+        if body and head and nozzle and coll:
+            children = [o for o in coll.objects if o.parent is body]
+            check("17 · 层级变换后 6 个子件仍挂在机身下",
+                  len(children) == 6, str([o.name for o in children]))
+            check("17 · 头锥跟随机身平移/旋转/缩放到世界 x>1",
+                  head.parent is body and head.matrix_world.translation.x > 1.0,
+                  str(tuple(head.matrix_world.translation)))
+            body_z = [(body.matrix_world @ v.co).z for v in body.data.vertices]
+            head_z = [(head.matrix_world @ v.co).z for v in head.data.vertices]
+            nozzle_z = [(nozzle.matrix_world @ v.co).z for v in nozzle.data.vertices]
+            seams_ok = (abs(min(head_z) - max(body_z)) < 1e-4
+                        and abs(max(nozzle_z) - min(body_z)) < 1e-4)
+            check("17 · 保持世界变换后鼻锥/喷口与机身接缝对齐",
+                  seams_ok,
+                  f"机身Z=[{min(body_z):.4f}, {max(body_z):.4f}]，"
+                  f"头锥底={min(head_z):.4f}，喷口顶={max(nozzle_z):.4f}")
+            wings = [o for o in coll.objects if o.name.startswith("火箭_翼_回环_")]
+            check("17 · 网格字典合并→分离回 4 片翼",
+                  len(wings) == 4
+                  and all(len(o.data.vertices) == 6 and len(o.data.polygons) == 5
+                          for o in wings),
+                  str([(o.name, len(o.data.vertices), len(o.data.polygons))
+                       for o in wings]))
+        image = os.path.join(OUT_DIR, "17-火箭闭环.png")
+        check("17 · 火箭渲染 PNG 写盘", os.path.isfile(image)
+              and os.path.getsize(image) > 0,
+              f"{image} ({os.path.getsize(image) if os.path.isfile(image) else 0} bytes)")
+
+    if name.startswith("16"):
+        # 示例把过程流出来了，这里核对**终态**：逐步改完之后的网格形状，
+        # 以及刚体解算真的落到了 bpy 的世界矩阵上。
+        work = d.objects.get("工件")
+        check("16 · 工件在场上", work is not None)
+        if work:
+            got = (len(work.data.vertices), len(work.data.edges),
+                   len(work.data.polygons))
+            # 2.0 的立方体 → 选朝上 1 面 → 挤出 → 内插 → 再挤出 → 细分 1 刀。
+            # 整串钉死：少做一步、或某一步没真的改到网格，都会对不上。
+            check("16 · 逐步编完是 25 点 48 边 21 面", got == (25, 48, 21),
+                  str(got))
+            # 最后一步 转换层级 → 点，整座岛 25 个点应该都亮着
+            lit = sum(1 for v in work.data.vertices if v.select)
+            check("16 · 最后一步「转换层级 → 点」亮了全部 25 个点",
+                  lit == 25, str(lit))
+
+        block = d.objects.get("铁块")
+        floor = d.objects.get("地板")
+        check("16 · 铁块和地板都在场上",
+              block is not None and floor is not None)
+        if block and floor:
+            # 刚体解算不回写 location，只有世界矩阵是真的
+            z = block.matrix_world.translation.z
+            check("16 · 刚体真的落到了地板上（0.25 半边 + 0.04 余量 ≈ 0.29）",
+                  abs(z - 0.29) < 0.01, f"z={z:.4f}")
+            check("16 · 场景停在最后一帧（90）",
+                  bpy.context.scene.frame_current == 90,
+                  str(bpy.context.scene.frame_current))
+            check("16 · 被动刚体地板纹丝不动",
+                  abs(floor.matrix_world.translation.z) < 1e-9,
+                  f"z={floor.matrix_world.translation.z}")
+            check("16 · 两个都挂上了刚体",
+                  block.rigid_body is not None and floor.rigid_body is not None
+                  and block.rigid_body.type == "ACTIVE"
+                  and floor.rigid_body.type == "PASSIVE",
+                  f"{getattr(block.rigid_body, 'type', None)} / "
+                  f"{getattr(floor.rigid_body, 'type', None)}")
+
+    if name.startswith("15"):
+        # 示例自己已经 ensure 过一轮，这里是**从 Blender 侧**再读一遍：
+        # 上面那轮读的是 op 的返回值，这轮读的是 bpy 的真实数据结构。
+        blocks = [d.objects.get(n) for n in ("块甲", "块乙", "块丙")]
+        check("15 · 三个块都在场上", all(b is not None for b in blocks))
+        if all(blocks):
+            # 整批平移/缩放/旋转：逐个物体核对，只改到第一个会被抓出来
+            check("15 · 整批平移：三个 z 都是 2（块甲后来又单独 +0.5）",
+                  [round(b.location.z, 4) for b in blocks] == [2.5, 2.0, 2.0],
+                  str([round(b.location.z, 4) for b in blocks]))
+            check("15 · 整批平移没把 x 搅在一起",
+                  [round(b.location.x, 4) for b in blocks] == [0.0, 3.0, 6.0],
+                  str([round(b.location.x, 4) for b in blocks]))
+            check("15 · 整批缩放：三个 scale.z 都是 2",
+                  [round(b.scale.z, 4) for b in blocks] == [2.0, 2.0, 2.0],
+                  str([round(b.scale.z, 4) for b in blocks]))
+            check("15 · 整批旋转：三个都转了 30°",
+                  all(abs(math.degrees(b.rotation_euler.z) - 30) < 1e-3
+                      for b in blocks),
+                  str([round(math.degrees(b.rotation_euler.z), 3)
+                       for b in blocks]))
+            # 整批挤出 + 内插：三个物体选区不同（6 / 1 / 2 个面），
+            # 所以结果必须互不相同。拿第一个物体的选区套给所有物体的话，
+            # 三个会变成一样的 30 —— 钉死具体数字就是为了抓这个。
+            faces = [len(b.data.polygons) for b in blocks]
+            check("15 · 整批挤出+内插：三个各挤各的选区（6/1/2 面 → 30/14/22）",
+                  faces == [30, 14, 22], str(faces))
+
+        # 父子层级建模：零件按世界坐标创建并挂到根架；根架再做平移、旋转、缩放。
+        # 直接从 Blender 的 matrix_world 核对传播后的坐标和父子指针。
+        bpy.context.view_layer.update()
+        root = d.objects.get("层级_根架")
+        arm = d.objects.get("层级_横臂")
+        tip = d.objects.get("层级_端点")
+        check("15 · 根架和两个子件都在场上",
+              root is not None and arm is not None and tip is not None)
+        if root and arm and tip:
+            check("15 · 两个子件真实挂在根架下",
+                  arm.parent is root and tip.parent is root,
+                  str([arm.parent.name if arm.parent else None,
+                       tip.parent.name if tip.parent else None]))
+            positions = [tuple(round(c, 3) for c in o.matrix_world.translation)
+                         for o in (root, arm, tip)]
+            check("15 · 父级平移/旋转/缩放后世界坐标正确",
+                  positions == [(4.0, 10.0, 1.0),
+                                (4.0, 10.0, 2.8),
+                                (4.0, 11.8, 2.8)],
+                  str(positions))
+
+        # 整批 + 局部坐标系：每个物体按**自己的**朝向算，不是算一次用到底。
+        # 省事的写法会让三个朝同一个方向走，下面这条就是专抓那个的。
+        dirs = [d.objects.get(n) for n in ("向甲", "向乙", "向丙")]
+        check("15 · 局部坐标系整批移动：三个各走各的朝向",
+              all(v is not None for v in dirs)
+              and [tuple(round(c, 3) for c in v.location) for v in dirs]
+              == [(1.0, -5.0, 0.0), (3.0, -4.0, 0.0), (5.0, -5.0, 0.0)],
+              str([tuple(round(c, 3) for c in v.location)
+                   for v in dirs if v]))
+
+        # 转换层级：选区是插件侧的状态，但会同步到网格元素的 select 标志，
+        # 所以这里读的是 bpy 里真实的 .select —— 用户在界面上看到的那份。
+        box = d.objects.get("盒")
+        check("15 · 盒在场上", box is not None)
+        if box:
+            picked = [v.index for v in box.data.vertices if v.select]
+            check("15 · 最后一次「全选面 → 转点」落到了网格上（8 个点亮着）",
+                  len(picked) == 8, str(picked))
+
+        kept = d.objects.get("有选区")
+        dropped = d.objects.get("没选区")
+        check("15 · 转换层级 \"物体\" 筛出来的那个被挪走了",
+              kept is not None and abs(kept.location.z - 4.0) < 1e-5,
+              f"z={kept.location.z if kept else None}")
+        check("15 · 没被筛中的那个纹丝不动",
+              dropped is not None and abs(dropped.location.z) < 1e-9,
+              f"z={dropped.location.z if dropped else None}")
+    if name.startswith("14"):
+        tower = d.objects.get("塔")
+        check("14 · 长链终点「塔」在场上", tower is not None)
+        if tower:
+            # 三轮「挤出 + 内插」把 1 个面变成 288 个；只验数量会被
+            # 「少挤一轮」蒙混过去，所以连点数一起钉死。
+            check("14 · 塔身挤了三轮（306 点 288 面）",
+                  (len(tower.data.vertices), len(tower.data.polygons))
+                  == (306, 288),
+                  f"{len(tower.data.vertices)} 点 {len(tower.data.polygons)} 面")
+            # 倒角 + 细分来自长链；加厚来自第三段「读取 | 加厚」——
+            # 顺序本身就证明了三段都接上了，所以整串钉死。
+            check("14 · 三段各自加的修改器都在，顺序也对",
+                  [m.type for m in tower.modifiers]
+                  == ["BEVEL", "SUBSURF", "SOLIDIFY"],
+                  str([m.type for m in tower.modifiers]))
+            # 物体层那一跳：整体抬 0.4
+            check("14 · 物体层平移生效", abs(tower.location.z - 0.4) < 1e-5,
+                  f"z={tower.location.z}")
+            # 第二段：塔尖 64 个点被压到正好 3.0
+            top = [v for v in tower.data.vertices if v.co.z > 2.99]
+            check("14 · 塔尖 64 个点压平到 3.0",
+                  len(top) == 64 and all(abs(v.co.z - 3.0) < 1e-5 for v in top),
+                  f"{len(top)} 个，最高 {max((v.co.z for v in top), default=0)}")
+            check("14 · 设置父子：塔挂在底座下",
+                  tower.parent is not None and tower.parent.name == "底座",
+                  str(tower.parent.name if tower.parent else None))
+        base = d.objects.get("底座")
+        check("14 · 分叉两头都生效（底座倒角 + 下沉）",
+              base is not None and [m.type for m in base.modifiers] == ["BEVEL"]
+              and abs(base.location.z - (-0.5)) < 1e-5,
+              f"z={base.location.z if base else None}")
+        lamps = [o for o in d.objects if o.name.startswith("灯笼")]
+        check("14 · 整批链：2 个灯都倒角 + 加厚 + 改名",
+              len(lamps) == 2
+              and all([m.type for m in o.modifiers] == ["BEVEL", "SOLIDIFY"]
+                      for o in lamps),
+              str([(o.name, [m.type for m in o.modifiers]) for o in lamps]))
+        check("14 · loop 补的平移生效",
+              all(abs(o.location.z - 1.2) < 1e-5 for o in lamps),
+              str([o.location.z for o in lamps]))
     if name.startswith("01"):
         meshes = [o for o in d.objects if o.type == "MESH"]
         check("01 · 生成了 8 个物体", len(meshes) == 8, str(len(meshes)))
@@ -163,7 +415,9 @@ def verify(name: str) -> None:
         idx = {p.material_index for p in ob.data.polygons}
         check("03 · 部分面用了第二个材质槽", 1 in idx, str(idx))
         mat = ob.data.materials[0]
-        check("03 · 材质确实建了节点树", mat.use_nodes and mat.node_tree is not None)
+        # 不读 mat.use_nodes —— Blender 6.0 要移除它，读一次就是一条
+        # DeprecationWarning。节点树在不在，看 node_tree 本身就够了。
+        check("03 · 材质确实建了节点树", mat.node_tree is not None)
     elif name.startswith("04"):
         ob = [o for o in d.objects if o.name.startswith("Sphere")][0]
         fcurves = _bl.action_fcurves(ob)   # 4.4+ 的 slotted action 走通道包

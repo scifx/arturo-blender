@@ -124,3 +124,7 @@ class Library:
 
     def lookup_type(self, name):
         return self._types.get(name)
+
+    def forget_type(self, name):
+        """Drop a temporary prototype (the ``is`` hand-off entry)."""
+        self._types.pop(name, None)

@@ -1,5 +1,4 @@
-# Arturo-Blender
-用 Arturo 编排 Blender
+# arturo-blender · 用 Arturo 编排 Blender
 
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-4.5%20LTS%20%7C%205.3-orange.svg)](https://www.blender.org/)
@@ -128,12 +127,23 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 | `core/service.py` | 缝成一个单例 `SERVICE` |
 | `vendor/pyart/` | 随包分发的 Arturo 解释器（MIT，1.1 MB 纯 Python，无第三方依赖） |
 | `vocab/*.json` | 手写词表：`zh-Hans` / `en` / `pt-BR`（后者故意只翻 9 个词） |
-| `examples/*.art` | 十二个可运行示例（09-12 会真的跑一遍物理解算）|
+| `examples/*.art` | 17 个可运行示例；09-12 会真的跑一遍物理解算 |
+| `docs/词典/` | 121 个词的查阅文档：9 个分册 + 审阅表 + 给 AI 的 JSON |
+| `docs/配方.md` | 常用组合怎么拼，每一步在干什么 |
 | `tests/` | 替身 bpy、离线关卡、五条真机关卡、性能基准、`gate.sh` |
 | `tools/check_vocab.py` | 词表体检 |
 | `tests/provision.sh` | 一条命令备齐 Blender + 界面测试依赖 |
 | `docs/` | 架构调研、上游 bug 交接包、方案 A 归档（见 [`docs/README.md`](docs/README.md)） |
 | `CONTRIBUTING.md` | 开发约定、加新操作的步骤 |
+
+### 示例阅读顺序
+
+- **01 建模**：从一个物体、一条短管道开始；适合第一次运行。
+- **14 节点流**：看 `|` 如何让物体、网格修改和物体数组接着往下流。
+- **17 火箭闭环**：综合示例；从真实环切一路经过点记录、物体数组、网格载荷合并/拆分，最后渲染。建议在 Blender 里运行。
+- **15 整批与层级、16 实机对账**：偏验证/排错的进阶练习，断言比较多；不是初学入口。
+
+每个示例都可以在 Blender 文本编辑器里直接运行；真机验证命令见下方「5.3 真机测试」。
 
 ## 5. 跑起来
 

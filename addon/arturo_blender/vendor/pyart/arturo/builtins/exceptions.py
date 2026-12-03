@@ -32,14 +32,18 @@ from . import (VOID, attr, attr_true, builtin, collection_size, compare,
 @impl("try")
 def _try(ev, args):
     try:
-        value = ev.do_block(args[0])
-        return value if value is not V.VOID else V.NULL
+        ev.do_block(args[0])
+        # upstream pushes VNULL: `try` yields an error value or null, never the
+        # action's result
+        return V.NULL
     except ArturoError as err:
         return err.to_value()
     except (BreakSignal, ContinueSignal, ReturnSignal):
         raise
     except ZeroDivisionError:
         return ArturoError("Arithmetic Error", "Division by zero").to_value()
+    except Exception as err:  # upstream: any CatchableError becomes an error value
+        return ArturoError("Script Error", f"{type(err).__name__}: {err}").to_value()
 
 @pymeta(args={"action": [":block", ":bytecode"]}, returns=":logical",
         doc="perform action, and return true if errors were thrown",
@@ -53,6 +57,8 @@ def _throws(ev, args):
         ev.do_block(args[0])
         return V.Logical(False)
     except ArturoError:
+        return V.Logical(True)
+    except Exception:  # upstream: any CatchableError counts as thrown
         return V.Logical(True)
 
 @pymeta(args={"message": [":string", ":errorkind"]}, returns=":nothing",
@@ -68,7 +74,20 @@ def _throw(ev, args):
     if isinstance(value, V.Error):
         raise ArturoError(V.to_string(value.data.get("kind", V.String("User Error"))),
                           V.to_string(value.data.get("message", V.String(""))) )
-    raise ArturoError("User Error", V.to_string(value))
+    # upstream (Exceptions.nim): `.as` wins, then an :errorKind argument,
+    # otherwise the generic runtime error kind; an :errorKind also becomes
+    # the message itself
+    if isinstance(kind, V.ErrorKind):
+        label = kind.data
+    elif isinstance(value, V.ErrorKind):
+        label = value.data
+    else:
+        label = "Runtime Error"
+    if value.kind == "errorkind":
+        message = value.data
+    else:
+        message = V.to_string(value)
+    raise ArturoError(label, message)
 
 
 @pyword(name="try?")

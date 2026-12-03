@@ -34,10 +34,17 @@ class ArturoError(Exception):
         self.kind = kind
         self.message = message
         self.data = data or {}
+        #: source line the error is attributed to (filled in by the evaluator)
+        self.line = 0
+        #: optional "Hint: ..." paragraph shown by the CLI report
+        self.hint = ""
 
     def to_value(self) -> V.Error:
+        from . import values as _V
+        from .builtins.numbers import errorkind_for
+
         d = {
-            "kind": V.String(self.kind),
+            "kind": errorkind_for(self.kind),
             "message": V.String(self.message),
         }
         for k, val in self.data.items():
@@ -67,6 +74,10 @@ _CONTROL_NO_PUSH = {
     "if", "else", "when", "when?", "case", "switch", "switch?", "do",
     "while", "until", "loop", "times", "each", "unless", "unless?",
     "break", "continue", "return",
+    # ``set`` is the lowering of a path-label store (``this\name: value``
+    # builds a ``set`` call); like ``store`` it must not leave a value on
+    # the stack, otherwise values leak into ``@[ ... ]`` collectors
+    "set",
 }
 
 
@@ -84,6 +95,19 @@ class Context:
         self.out = out
         self.evaluator: Optional["Evaluator"] = None
         self.this_obj: Optional[V.Value] = None
+        #: names bound only at run time (iterator parameters, loop counters);
+        #: the AST translator must keep paths rooted at them dynamic instead of
+        #: resolving them statically (upstream: the symbol is absent)
+        self.runtime_names: set = set()
+        #: iterator parameters that are provisionally bound while their body
+        #: is being translated (cleared right after, see `_prepare_action`)
+        self.build_params: set = set()
+        #: builtins that some cached tree resolved as a *variable* because a
+        #: plain value shadowed them at build time.  Rebinding any of them has
+        #: to invalidate those trees, otherwise `do [ array: 1 ]` would leave
+        #: `@[...]` compiled as a call on `array`.
+        self.shadowed: set = set()
+        self.shadow_version = 0
         self.path = ["<script>"]
         self.last_pushed: Optional[V.Value] = None
         self.prev_pushed: Optional[V.Value] = None
@@ -131,13 +155,20 @@ class Context:
         const = self.library.constant(name)
         if const is not None:
             return const
-        raise ArturoError("Name Error", f"Identifier not found: {name}")
+        from .errormsg import similar, symbol_not_found
+
+        # upstream suggests the three closest symbols (and does not suggest
+        # anything for `this`, which is not a real symbol)
+        alternatives = similar(name, list(self.syms.keys()) + list(self.library.names()))
+        raise symbol_not_found(name, alternatives)
 
     def has(self, name: str) -> bool:
         return (name in self.syms or self.library.lookup(name) is not None
                 or self.library.constant(name) is not None)
 
     def set(self, name: str, value: V.Value) -> None:
+        if self.shadowed and name in self.shadowed:
+            self.shadow_version += 1
         if self.frames and not self.inline_frames[-1]:  # fast path below
             frame = self.frames[-1]
             if name not in frame:
@@ -199,6 +230,10 @@ class Evaluator:
     def __init__(self, ctx: Context):
         self.ctx = ctx
         ctx.evaluator = self
+        #: source line of the statement being evaluated; a fast path runs the
+        #: tree *after* walking `_exec_root`, so the deepest node that set this
+        #: is the one that raised
+        self.line = 0
         self._ast_cache: Dict[int, Any] = {}
         self._ast_lib_version = 0
         # objects whose prototype defines a ``string`` method print through it
@@ -234,12 +269,22 @@ class Evaluator:
         return None
 
     def eval_node(self, node) -> V.Value:
+        if node.ln:
+            self.line = node.ln
         kind = node.kind
         if kind == "constant":
             return node.value
         if kind == "variable":
             name = node.value.data
-            return self.ctx.get(name)
+            value = self.ctx.get(name)
+            if node.name == "auto":
+                # an alias (`@` -> `array`) whose target may be rebound: the
+                # value is a call to the function while `array` still names
+                # one, and the plain value once it has been shadowed
+                if isinstance(value, V.Function):
+                    return self.call(value, [], name)
+                return value
+            return value
         if kind == "store":
             fast = node.fast
             if fast is not None:
@@ -304,6 +349,8 @@ class Evaluator:
     def _exec_root(self, node) -> V.Value:
         result: V.Value = V.VOID
         for child in node.children:
+            if child.ln:
+                self.line = child.ln
             fast = child.fast
             value = fast(self) if fast is not None else self.eval_node(child)
             if value is None:
@@ -397,10 +444,9 @@ class Evaluator:
         impl = fn.impl
         if impl is not None:
             if fn.arity >= 0 and len(args) < fn.arity:
-                raise ArturoError(
-                    "Value Error",
-                    f"Not enough parameters\nCannot perform: {name}",
-                )
+                from .errormsg import not_enough_parameters
+
+                raise not_enough_parameters(name, fn.arity)
             result = impl(self, args)
         else:
             result = self._call_user(fn, args, name)
@@ -415,7 +461,11 @@ class Evaluator:
         if fn is MISSING:
             fn = self.ctx.library.lookup(name)
         if fn is MISSING or not isinstance(fn, V.Function):
-            raise ArturoError("Name Error", f"Identifier not found: {name}")
+            from .errormsg import similar, symbol_not_found
+
+            alternatives = similar(name, list(self.ctx.syms.keys())
+                                   + list(self.ctx.library.names()))
+            raise symbol_not_found(name, alternatives)
         return fn
 
     def _trace_suffix(self) -> str:
@@ -435,11 +485,11 @@ class Evaluator:
 
     def _call_builtin(self, fn: V.Function, args: List[V.Value]) -> V.Value:
         if len(args) != fn.arity:
-            raise ArturoError(
-                "Value Error",
-                f"Not enough parameters\nCannot perform: {fn.name}"
-                + self._trace_suffix(),
-            )
+            from .errormsg import not_enough_parameters
+
+            err = not_enough_parameters(fn.name, fn.arity)
+            err.message += self._trace_suffix()
+            raise err
         self.ctx.current_fn = fn.name
         self.ctx.depth += 1
         if self.ctx.depth > 2000:
@@ -468,10 +518,9 @@ class Evaluator:
         if plan is not None and len(args) == fn.arity:
             return self._call_user_fast(fn, args, plan)
         if len(args) != fn.arity:
-            raise ArturoError(
-                "Value Error",
-                f"Not enough parameters\nCannot perform: {name}",
-            )
+            from .errormsg import not_enough_parameters
+
+            raise not_enough_parameters(name, fn.arity)
         param_types = {} if getattr(fn, "_all_any", False) \
             else getattr(fn, "param_types", {})
         for param, arg in zip(fn.params, args):
@@ -553,11 +602,16 @@ class Evaluator:
         ctx.depth = depth
         syms = ctx.syms
         frame = {}
+        bound = []
         get = syms.get
         for index, param in enumerate(names):
             previous = get(param, MISSING)
             if previous is not MISSING and param not in frame:
                 frame[param] = previous
+            elif previous is MISSING:
+                # remember names that did not exist: they have to be dropped
+                # again when the call returns, not left behind in the caller
+                bound.append(param)
             syms[param] = args[index]
         ctx.frames.append(frame)
         ctx.inline_frames.append(False)
@@ -573,6 +627,9 @@ class Evaluator:
                     syms.pop(param, None)
                 else:
                     syms[param] = previous
+            for param in bound:
+                if param not in frame:
+                    syms.pop(param, None)
             ctx.depth = depth - 1
         return result
 
@@ -653,10 +710,18 @@ class Evaluator:
         key = (data, len(data), getattr(data, "version", None),
                library._version, library.user_arities.version,
                ast_module.DYNAMIC_INFIX.version,
-               ast_module.DYNAMIC_PREFIX.version)
+               ast_module.DYNAMIC_PREFIX.version,
+               frozenset(self.ctx.runtime_names) if self.ctx.runtime_names else frozenset(),
+               frozenset(self.ctx.build_params) if self.ctx.build_params else frozenset(),
+               self.ctx.shadow_version)
         if getattr(block, "_tree_key", None) == key:
             return block._tree
-        tree = ast_module.build(block, library, self.ctx.syms, self.ctx)
+        builder = ast_module.AstBuilder(library, self.ctx.syms, self.ctx)
+        tree = builder.build(block)
+        if builder.shadowed:
+            # remember which builtins this tree treats as plain values, so a
+            # later rebinding can invalidate it
+            self.ctx.shadowed |= builder.shadowed
         # a `with` closure evaluates with its captured words pre-stored in the
         # ambient scope (upstream lowers them to store instructions prepended
         # to the block) - recording them on the tree makes every evaluation

@@ -113,12 +113,22 @@ def _absolute_q(ev, args):
     return V.Logical(os.path.isabs(V.to_string(args[0])))
 
 
-_URL_RE = re.compile(
-    r"^(?:http(?:s)?://)[\w.-]+(?:\.[\w.-]+)+[\w\-._~:/?#\[\]@!$&'()*+,;=.]+$")
+# upstream `helpers/url.nim:isUrl`: two anchored regexes, tried in order.
+# The character classes are deliberately permissive (`[\w\-._~:/?#[\]@!$&'()*+,;=%]`)
+# and Unicode-aware - note that `%` is inside the class, which is why a query
+# string stays part of the URL instead of turning it into a path.
+_URL_SCHEME_RE = re.compile(
+    r"^https?://(?:[\w\-._~!$&'()*+,;=:%]*@)?"
+    r"(?:[\w][\w.\-]*|\[[0-9a-fA-F:.]+\])(?::\d*)?"
+    r"(?:[/?#][\w\-._~:/?#\[\]@!$&'()*+,;=%]*)?$")
+_URL_LOCALHOST_RE = re.compile(
+    r"^localhost:\d+(?:[/?#][\w\-._~:/?#\[\]@!$&'()*+,;=%]*)?$")
 
 
 def _is_url(text: str) -> bool:
-    return "localhost:" in text or bool(_URL_RE.match(text))
+    if not (text.startswith("http") or text.startswith("localhost:")):
+        return False
+    return bool(_URL_LOCALHOST_RE.match(text) or _URL_SCHEME_RE.match(text))
 
 
 def _parse_url_components(text: str) -> "dict[str, str]":
@@ -149,7 +159,16 @@ def _parse_url_components(text: str) -> "dict[str, str]":
             user = userinfo
     host = authority
     port = ""
-    if ":" in authority:
+    if authority.startswith("["):
+        # IPv6 literal: Nim's `parseUri` keeps the address, not the brackets
+        close = authority.find("]")
+        if close != -1:
+            host = authority[1:close]
+            rest_after = authority[close + 1:]
+            if rest_after.startswith(":"):
+                port = rest_after[1:]
+            authority = authority[:close + 1]
+    if ":" in authority and not authority.startswith("["):
         host, port = authority.rsplit(":", 1)
     return {"scheme": scheme, "host": host, "port": port, "user": user,
             "password": password, "path": path, "query": query, "anchor": anchor}
@@ -316,21 +335,28 @@ def _list(ev, args):
     path = path_of(args[0])
     only_rel = attr_true(ev, "relative")
     recursive = attr_true(ev, "recursive")
-    prefix = "" if only_rel else _nim_join(path, "")
-    if prefix and not path.endswith("/"):
-        prefix = path + "/"
+    # upstream runs the joined path through ``normalizedPath``, so a leading
+    # ``./`` never survives into the returned entries (``list "./dir"`` ->
+    # ``dir/a``, not ``./dir/a``)
+    prefix = "" if only_rel else _normalized(_nim_join(path, ""))
+    if prefix and not prefix.endswith("/"):
+        prefix = prefix + "/"
     out = []
     try:
         if recursive:
+            # upstream is ``walkDirRec``: OS order, no sorting, and *files
+            # only* - recursion yields paths, never bare directories
             entries = []
-            for root, dirs, files in os.walk(path):
-                for name in dirs + files:
+            for root, _dirs, files in os.walk(path):
+                for name in files:
                     full = os.path.join(root, name)
                     rel = os.path.relpath(full, path)
                     entries.append(rel if only_rel else _nim_join(path, rel))
-            out = [V.String(e) for e in sorted(entries)]
+            out = [V.String(e) for e in entries]
         else:
-            for name in sorted(os.listdir(path)):
+            # upstream is ``walkDir``: the OS iteration order is the contract
+            # (``lib.files``/``cmdline`` goldens depend on it), never sorted
+            for name in os.listdir(path):
                 out.append(V.String(name if only_rel else prefix + name))
     except OSError as exc:
         raise ArturoError("File Error", str(exc))

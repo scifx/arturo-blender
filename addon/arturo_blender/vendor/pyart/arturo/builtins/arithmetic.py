@@ -23,6 +23,7 @@ from . import (VOID, attr, attr_true, builtin, collection_size, compare,
                fail, impl, is_num, num_result, print_value, seq_of, to_float,
                to_int, to_number, write_out)
 _inplace = inplace
+_ONE = V.Integer(1)
 
 @pymeta(args={"valueA": [":integer", ":floating", ":complex", ":rational", ":literal", ":pathliteral", ":quantity", ":color", ":date", ":object"], "valueB": [":integer", ":floating", ":complex", ":rational", ":quantity", ":color", ":date", ":object"]}, returns=[":integer", ":floating", ":complex", ":rational", ":quantity", ":color", ":date", ":object", ":nothing"],
         doc="add given values and return result",
@@ -56,7 +57,7 @@ def _inc_value(ev, args):
     """``inc`` on a non-literal simply returns the incremented value."""
     value = args[0]
     current, setter = _inplace(ev, value)
-    result = _add_values(current, V.Integer(1))
+    result = _add_values(current, _ONE)
     if setter:
         setter(result)
     return result
@@ -72,7 +73,7 @@ def _inc_value(ev, args):
 def _dec_value(ev, args):
     value = args[0]
     current, setter = _inplace(ev, value)
-    result = _sub_values(current, V.Integer(1))
+    result = _sub_values(current, _ONE)
     if setter:
         setter(result)
     return result
@@ -87,7 +88,7 @@ def _dec_value(ev, args):
 @impl("inc")
 def _inc(ev, args):
     a, setter = _inplace(ev, args[0])
-    result = _add_values(a, V.Integer(1))
+    result = _add_values(a, _ONE)
     if setter:
         setter(result)
     return result if not setter else result
@@ -140,7 +141,7 @@ def _dec(ev, args):
     if is_num(a):
         result = num_result(to_number(a) - 1)
     elif a.kind == "quantity":
-        result = _sub_values(a, V.Integer(1))
+        result = _sub_values(a, _ONE)
     else:
         fail(f"cannot decrement {a.kind}", "Type Error")
     if setter:

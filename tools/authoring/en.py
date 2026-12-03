@@ -7,6 +7,9 @@ OPS = {
  "sys.log": ("logLine", "Print a line into the Blender Arturo panel", 'logLine "building"'),
  "sys.undoPush": ("undoPoint", "Push an undo step"),
  "scene.info": ("sceneInfo", "Frame range, engine, resolution, object count"),
+ # `now` 是 Arturo 内置词（当前时间），不能占用 —— 词表体检会拦。
+ "scene.now":     ("timeNow", "Current frame, frame rate and the time in seconds",
+                   "timeNow | print"),
  "scene.objects": ("listObjects", "List the objects in the scene"),
 
  # ---- object sets ----
@@ -25,6 +28,9 @@ OPS = {
 
  # ---- rigid body ----
  "rigidbody.set":      ("setRigidBody", "Give objects a rigid body"),
+ "rigidbody.enable":   ("rigidBodyEnable",
+                        "Toggle rigid body dynamics; disabled objects stay put",
+                        "rigidBodyEnable shards false"),
  "rigidbody.clear":    ("clearRigidBody", "Strip the rigid body"),
  "rigidbody.constrain": ("rigidBodyConstraint", "Build rigid body constraints from pairs"),
  "rigidbody.world":    ("rigidBodyWorld", "Read/adjust rigid body world settings"),
@@ -32,6 +38,16 @@ OPS = {
  # ---- mesh selection ----
  "mesh.selectByArea":  ("selectByArea", "Select faces by area"),
  "mesh.selectLinked":  ("selectLinked", "Grow selection to connected islands"),
+ "mesh.loopCut":       ("loopCut", "Insert an edge loop through the selected quad edge ring",
+                        'selectIndices.kind:"edges" body [12] | loopCut body'),
+ "mesh.bisect":        ("bisect", "Cut the mesh with a plane",
+                        "bisect rocket [0 0 1.5]"),
+ "mesh.smoothVerts":   ("smoothVerts", "Relax vertices toward neighbour average"),
+ "mesh.unsubdivide":   ("unsubdivide", "Make the mesh coarser (vertex clustering)"),
+ "mesh.join":          ("joinMeshes", "Join several objects into one mesh"),
+ "mesh.separate":      ("separateParts", "Split disconnected parts into objects"),
+ "mesh.toLevel":       ("toLevel", "Convert selection between vert/edge/face/element/object",
+                        'selectIndices.kind:"verts" panel [0] | toLevel "edges"'),
 
  # ---- boolean ----
  "modifier.boolean":   ("boolean", "Boolean op without the settings dictionary"),
@@ -40,10 +56,16 @@ OPS = {
  "object.rename": ("renameObject", "Rename an object"),
  "object.moveTo": ("moveTo", "Put the object at a coordinate", "moveTo pillar [0 0 2]"),
  "object.move": ("moveBy", "Move the object relative to where it is"),
+ "object.origin":  ("origin", "Set object origin / pivot", "origin cup"),
+ "io.import":      ("importModel", "Import model files; a folder imports all", 'importModel "~/a.obj"'),
+ "io.export":      ("exportModel", "Export models, optionally one file each", 'exportModel chair "~/chair.obj"'),
+ "io.formats":     ("modelFormats", "Which formats are supported", "modelFormats"),
  "object.rotate": ("rotateObject", "Rotate the object (degrees)", "rotateObject pillar [0 0 30]"),
  "object.scale": ("resize", "Scale the object"),
  "object.duplicate": ("duplicate", "Copy an object to a new place", "duplicate pillar [3 3 1]"),
- "object.parent": ("parentTo", "Parent one object to another"),
+ "object.parent": ("parentTo", "Parent one or many child objects to the same parent",
+                   'parentTo wheel chassis',
+                   'findObjects "wheel_*" | parentTo.keepTransform chassis'),
  "object.select": ("selectObject", "Select the object in the viewport"),
  "collection.create": ("createCollection", "Create a collection"),
  "collection.link": ("moveToCollection", "Put the object into a collection"),
@@ -56,6 +78,8 @@ OPS = {
  "mesh.sphere": ("createSphere", "Create a sphere", "createSphere 0.8 [0 0 1]"),
  "mesh.torus": ("createTorus", "Create a torus"),
  "mesh.fromData": ("meshFromData", "Build a mesh straight from vertex and face data"),
+ "mesh.loft": ("loftMesh", "Connect ordered cross-section rings into a mesh",
+               "loftMesh [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]][[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]"),
  "mesh.data": ("readMesh", "Read back raw vertex / edge / face data"),
  "mesh.stats": ("meshStats", "Counts, bounding box, total area"),
  "mesh.smooth": ("smooth", "Switch to smooth shading", "createSphere 1 [0 0 0] | smooth"),
@@ -82,7 +106,11 @@ OPS = {
  "mesh.addVertex": ("addVertex", "Add a vertex, returns its index"),
  "mesh.addEdge": ("addEdge", "Connect two vertices"),
  "mesh.addFace": ("addFace", "Make a face out of some vertices"),
- "mesh.setVertex": ("setVertex", "Move one vertex", "setVertex panel 0 [0 0 0.25]"),
+ "mesh.setVertex": ("setVertex", "Move vertices, one or many", "setVertex panel 0 [0 0 0.25]"),
+ "mesh.setEdge":   ("setEdge", "Move edges by their midpoint", "setEdge panel 3 [0 0 1]"),
+ "mesh.setFace":   ("setFace", "Move faces by their center", "setFace panel 0 [0 0 1]"),
+ "mesh.edge":      ("edge", "Read edges: verts, center, length, normal", "edge panel 0"),
+ "mesh.setNormal": ("setNormal", "Set custom vertex normals", "setNormal panel null [0 0 1]"),
  "mesh.vertex": ("vertex", "Read one vertex"),
  "mesh.face": ("face", "Read one face: verts, normal, centre, area"),
  "modifier.add": ("addModifier", "Add any modifier (generic escape hatch)",
@@ -97,8 +125,9 @@ OPS = {
  "modifier.remove": ("removeModifier", "Remove a modifier"),
  "modifier.apply": ("applyModifier", "Bake a modifier into the mesh"),
  "modifier.move": ("moveModifier", "Reorder the modifier stack"),
- "material.paint": ("paint", "Make a material and put it on the object in one step",
-                    'paint pillar "#C0392B"'),
+ "material.paint": ("paint", "Make a material and apply it to one or many objects",
+                    'paint pillar "#C0392B"',
+                    'findObjects "wing_*" | paint.roughness:0.2 "#C0392B"'),
  "material.create": ("createMaterial", "Create a material", 'createMaterial "Clay" "#C0392B"'),
  "material.set": ("setMaterial", "Change an existing material"),
  "material.assign": ("assignMaterial", "Give an existing material to an object"),
@@ -132,7 +161,9 @@ OPS = {
  "event.emit": ("eventEmit", "(internal)"),
 }
 PDOCS = {
- "object":"object name or object dictionary","name":"name","location":"where to put it [x y z]",
+ "object":"object name or object dictionary",
+ "objects":"one object or a list of object names/dictionaries",
+ "name":"name","location":"where to put it [x y z]",
  "offset":"how far to move [x y z]","rotation":"rotation in degrees [x y z]","scale":"scale [x y z]",
  "factor":"scale factor [x y z]","size":"size","radius":"radius","depth":"height",
  "major":"major radius","minor":"tube radius","segments":"segments","rings":"rings",
@@ -160,6 +191,7 @@ PDOCS = {
  "parent":"parent","child":"child","collection":"collection","relative":"add to the current value",
  "inside":"flip inwards","fill":"fill with a face","x":"segments along X","y":"segments along Y",
  "smooth":"smooth shading","write":"write to disk","options":"options",
+ "sections":"ordered rings of [x y z] points","caps":"cap both ends (default true)",
 }
 pack = {
  "locale":"en","name":"English",

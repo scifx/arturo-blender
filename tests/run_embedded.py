@@ -80,13 +80,17 @@ def main() -> int:
     # ---------------------------------------------------------- 1. 示例
     print("\n[示例]")
     ex_dir = os.path.join(ROOT, "examples")
-    # 09-12 要 Blender 真的解算刚体：逐帧 frame_set 之后读 matrix_world。
-    # 替身 bpy 没有物理引擎，跑完东西还停在原地，示例里的 ensure 必然失败 ——
-    # 那不是示例的问题，所以离线时整份跳过，真机照跑。
-    needs_physics = ("09-", "10-", "11-", "12-")
+    # 这些示例需要真 Blender 的特性：09-12、16 要刚体解算；17 要 BMesh 拓扑遍历
+    # 和真实渲染。替身 bpy 不能模拟它们，离线时跳过，真机 Blender 照跑。
+    # 注意这个 runner 会**自动扫 examples 目录**，新加的示例需要按需加入名单。
+    needs_physics = ("09-", "10-", "11-", "12-", "16-")
+    needs_bmesh_and_render = ("17-",)
     for fname in sorted(f for f in os.listdir(ex_dir) if f.endswith(".art")):
         if not REAL and fname.startswith(needs_physics):
             print(f"  · 跳过 {fname}（替身 bpy 不算物理）")
+            continue
+        if not REAL and fname.startswith(needs_bmesh_and_render):
+            print(f"  · 跳过 {fname}（替身 bpy 不含 BMesh / 真实渲染）")
             continue
         locale = "en" if ".en." in fname else "zh-Hans"
         reset_scene()

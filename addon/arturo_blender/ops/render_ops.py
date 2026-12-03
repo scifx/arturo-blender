@@ -121,11 +121,21 @@ def render_camera(location, target=None, rotation=None, lens=None,
 
 
 def _look_at(eye, target):
+    from mathutils import Vector
+
     dx, dy, dz = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2])
-    dist_xy = math.hypot(dx, dy)
-    rx = math.atan2(dist_xy, -dz) if (dist_xy or dz) else 0.0
-    rz = math.atan2(dy, dx) + math.pi / 2
-    return (rx, 0.0, rz)
+    direction = Vector((dx, dy, dz))
+    if direction.length <= 1e-12:
+        return (0.0, 0.0, 0.0)
+    # Blender 相机沿本地 -Z 看、+Y 朝上；直接用旧 Euler 方位角公式会
+    # 在部分象限把相机转向目标的反方向。真机优先用 Blender 的 track 四元数。
+    try:
+        return tuple(direction.to_track_quat("-Z", "Y").to_euler())
+    except AttributeError:  # 离线 mathutils 替身没有 to_track_quat
+        horizontal = math.hypot(dx, dy)
+        rx = math.atan2(horizontal, -dz)
+        rz = math.atan2(dy, dx) - math.pi / 2 if horizontal else 0.0
+        return (rx, 0.0, rz)
 
 
 LIGHT_TYPES = {"点光": "POINT", "日光": "SUN", "太阳": "SUN", "聚光": "SPOT",

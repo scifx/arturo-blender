@@ -23,7 +23,7 @@
 bl_info = {
     "name": "Arturo for Blender (Arturo 工作流编排)",
     "author": "arturo-blender",
-    "version": (0, 4, 8),
+    "version": (0, 4, 10),
     # CI 实测的最低版本就是 4.5 LTS；别声明没验过的下限。
     "blender": (4, 5, 0),
     "location": "文本编辑器 > 文本 ▸ 运行 Arturo 脚本 (Ctrl+Alt+P)；侧栏(N) > Arturo",

@@ -39,10 +39,35 @@ def target_collection():
 
 # ------------------------------------------------------------------ 物体
 def resolve_object(ref: Any, required: bool = True):
-    """接受物体名字符串，或上一步操作返回的字典（含 name 键）。"""
+    """接受物体名字符串，或上一步操作返回的字典（含 name 键）。
+
+    **只有一个元素的列表会自动拆开。** 节点流里上游常常吐的是集合
+    （`导入模型` `找物体` `选中的`），哪怕里面只有一个东西。下游如果
+    是单物体的词，不拆就断在这儿 —— 而用户看到的会是
+    「找不到物体：[#[name:Cube]]」这种没法读的报错。
+
+    真给了多个，就明确说清楚，别偷偷只处理第一个。
+    """
+    if isinstance(ref, (list, tuple)):
+        # 先按身份收敛：`读取顶点` 会吐几百行，但它们说的是同一个物体。
+        # 不收敛的话，一条 `读取顶点 … | 挤出 …` 就会被误判成「给了几百个物体」。
+        seen = []
+        for item in ref:
+            n = (item.get("name") or item.get("名称") or item.get("object")
+                 or item.get("物体")) if isinstance(item, dict) else item
+            if n is not None and n not in seen:
+                seen.append(n)
+        if len(seen) == 1:
+            ref = seen[0]
+        elif len(seen) > 1:
+            raise OpError("too_many_objects", count=len(seen),
+                          detail="这个词一次只收一个物体；要整批处理请换批量词")
+        elif not ref:
+            ref = None
     name = ref
     if isinstance(ref, dict):
-        name = ref.get("name") or ref.get("object") or ref.get("物体")
+        name = (ref.get("name") or ref.get("名称") or ref.get("object")
+                or ref.get("物体"))
     if ref is None or name is None:
         if not required:
             return None
@@ -98,6 +123,26 @@ def shaped(ref: Any, results: list):
     return results[0] if results else {}
 
 
+def fan_out(ref: Any, work) -> Any:
+    """一个也行，一批也行 —— 把「只会处理一个物体」的活摊到整批上。
+
+    为什么要有这个：节点流里上游吐的常常是**一批**物体
+    （`找物体` `导入模型` `选中的`），而下游一堆词历史上只收一个。
+    于是
+
+        找物体 "灯*" | 倒角 0.02 2 | 平移 [0 0 0.2]
+                                     ↑ 这里报 too_many_objects
+
+    链在半路断掉，用户得为了挪一下自己 loop 一圈。
+
+    `work(ob)` 对单个物体干活、返回一个字典；结果交给 `shaped()`
+    还原形状：**给一个还一个字典，给一批还一批**。所以老脚本
+    `平移 柱子 [0 0 1] | ...\位置` 一个字都不用改。
+    """
+    obs = resolve_objects(ref)
+    return shaped(ref, [work(ob) for ob in obs])
+
+
 def mesh_of(ob):
     data = getattr(ob, "data", None)
     if data is None or not hasattr(data, "vertices"):
@@ -111,6 +156,52 @@ def _world_xyz(ob):
     if mw is None:
         return ob.location
     return getattr(mw, "translation", None) or ob.location
+
+
+def apply_matrix(m, v) -> list:
+    """拿 4x4 矩阵变换一个点（含平移，所以是 4 维齐次那一套）。
+
+    手算而不是 `m @ Vector(v)`：真 Blender 的 Matrix 和替身 bpy 的
+    实现不一样，但两边都能按行迭代，手算对谁都成立。
+    """
+    if m is None:
+        return [float(c) for c in v]
+    rows = [list(r) for r in m]
+    x, y, z = float(v[0]), float(v[1]), float(v[2])
+    return [rows[i][0] * x + rows[i][1] * y + rows[i][2] * z + rows[i][3]
+            for i in range(3)]
+
+
+def world_inverse(ob):
+    """物体世界矩阵的逆。没有矩阵（替身 bpy）时回 None，调用方按单位阵处理。"""
+    mw = getattr(ob, "matrix_world", None)
+    if mw is None:
+        return None
+    try:
+        return mw.inverted()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def remove_object(ob) -> None:
+    """从场景里彻底删掉一个物体（连同它的选择集记录）。"""
+    clear_selection(ob.name)
+    forget_kind(ob.name)
+    bpy().data.objects.remove(ob, do_unlink=True)
+
+
+def numbered(template: str, index: int) -> str:
+    """把名字模板里的 ### 换成序号，位数照写了几个 #。
+
+    和 `改名` 用的是同一套规矩 —— 两处要是各写各的，
+    「碎块_001」和「碎块_1」就会同时存在。
+    """
+    import re  # noqa: PLC0415
+    pat = re.search(r"#+", str(template))
+    if not pat:
+        return str(template)
+    num = str(index).zfill(len(pat.group(0)))
+    return str(template)[:pat.start()] + num + str(template)[pat.end():]
 
 
 def obj_info(ob, with_mesh: bool = True) -> dict:
@@ -141,6 +232,19 @@ def obj_info(ob, with_mesh: bool = True) -> dict:
     mods = getattr(ob, "modifiers", None)
     if mods is not None:
         info["modifiers"] = [m.name for m in mods]
+    # 身上装了刚体才有这一项 —— 没装的物体不该平白多出一个空字典。
+    # 「设刚体」「刚体开关」的返回值里也有同样的内容，但那是写完才拿得到；
+    # 想单纯查一下现在是什么状态，只能从这里读。
+    rb = getattr(ob, "rigid_body", None)
+    if rb is not None:
+        info["rigidBody"] = {
+            "type": rb.type,
+            "mass": round(float(rb.mass), 6),
+            "shape": rb.collision_shape,
+            "enabled": bool(getattr(rb, "enabled", True)),
+            "kinematic": bool(getattr(rb, "kinematic", False)),
+            "friction": round(float(getattr(rb, "friction", 0.5)), 6),
+        }
     return info
 
 
@@ -587,6 +691,22 @@ def as_name(x: Any) -> str:
     return str(x)
 
 
+def lookup(table: dict, value, field: str) -> str:
+    """枚举容错：中文名、英文名、大小写、空格下划线都认。
+
+    用户写 "刚体约束" / "rigid body" / "RIGID_BODY" 都该成立，
+    不该因为一个下划线就报错。
+    """
+    key = str(value).strip().lower().replace(" ", "").replace("_", "")
+    got = table.get(str(value).strip()) or table.get(key)
+    if got:
+        return got
+    canon = str(value).strip().upper().replace(" ", "_")
+    if canon in set(table.values()):
+        return canon
+    raise OpError("blender_error", detail=f"不认识的{field}：{value}")
+
+
 def clamp_index(i: int, count: int) -> int:
     if i < 0:
         i += count
@@ -599,3 +719,46 @@ def vec3(v: Sequence[float] | None, default=(0.0, 0.0, 0.0)) -> tuple:
     if v is None:
         return tuple(default)
     return (float(v[0]), float(v[1]), float(v[2]))
+
+
+# --------------------------------------------------------- 单个 or 一批
+def indices(value, count: int) -> tuple[list[int], bool]:
+    """把「一个编号」或「一串编号」统一成下标表。
+
+    返回 `(下标表, 是不是单个)`。第二个值决定返回形状 ——
+    传一个编号就回一个字典，传一串就回一串字典，调用方不用自己分支。
+
+    为什么要有这个：改 1000 个顶点如果写成 1000 次调用，就是 1000 次
+    整网格读写（`write_mesh` 每次都要重建拓扑并搬运 UV / 顶点组 / 材质）。
+    一次调用传一串，只重建一次 —— 这是数量级的差别，不是省几行代码。
+
+    `null` 表示「全部」，省得为了改所有点先去数一遍有多少个。
+    """
+    if value is None:
+        return list(range(count)), False
+    if isinstance(value, bool):  # bool 是 int 的子类，必须先判
+        raise OpError("bad_index", index=str(value), count=count)
+    if isinstance(value, (int, float)):
+        return [clamp_index(int(value), count)], True
+    if isinstance(value, dict):
+        # 读取类的词返回的字典里带 index，允许直接回传
+        if "index" in value:
+            return [clamp_index(int(value["index"]), count)], True
+        raise OpError("bad_index", index="字典里没有 index", count=count)
+    try:
+        items = list(value)
+    except TypeError:
+        raise OpError("bad_index", index=str(value), count=count) from None
+    out = []
+    for it in items:
+        if isinstance(it, dict) and "index" in it:
+            it = it["index"]
+        out.append(clamp_index(int(it), count))
+    return out, False
+
+
+def shape_result(rows: list, single: bool):
+    """单个就脱掉外层列表，一批就原样给。"""
+    if single:
+        return rows[0] if rows else None
+    return rows

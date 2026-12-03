@@ -12,15 +12,27 @@ from ..py import pymeta, pyword
 from ..evaluator import ArturoError, MISSING
 from . import *
 from . import (VOID, attr, attr_present, attr_true, collection_size, compare,
-               fail, impl, inplace, is_num, num_result, range_values, seq_of,
+               fail, impl, inplace, is_num, num_result, range_items, range_values, seq_of,
                to_int, to_number)
 from .numbers import _pred
 
 
+# Upstream's `MagicMethod` enum (vm/values/types.nim): a method whose name is
+# one of these is registered as a *magic* method on the prototype, and only
+# those get invoked implicitly. A plain zero-arg method is not.
+MAGIC_GET = "get"
+
 # ---------------------------------------------------------------------------
 # Access helpers (used by the evaluator for `a\b` paths)
 # ---------------------------------------------------------------------------
-def get_value(ev, container: V.Value, key: V.Value) -> V.Value:
+def get_value(ev, container: V.Value, key: V.Value, sort_key: bool = False) -> V.Value:
+    """``get``/``x\k`` semantics.
+
+    ``sort_key`` is used by ``sort.by``: sorting has to survive items that
+    lack the key (upstream's ``sortedByKey`` fetches the value once and
+    compares whatever came back), so a missing field yields null instead of
+    raising.
+    """
     if isinstance(key, V.Char):
         key = V.String(key.data)
     if isinstance(key, (V.Literal, V.Word)):
@@ -40,35 +52,93 @@ def get_value(ev, container: V.Value, key: V.Value) -> V.Value:
             return container.data[name]
         except KeyError:
             return V.Null()
+    if k == "store":
+        from .databases import save_store, store_loaded
+
+        if name is None:
+            name = V.to_string(key)
+        store_loaded(container, ev)
+        if name in container.data:
+            value = container.data[name]
+            # a value that can be changed in place (``d\inner\k: 2``) has to
+            # be saved again - just in case (upstream ``getStoreKey``)
+            if value.kind in ("block", "dictionary", "string", "binary", "object"):
+                container.pending = True
+            return value
+        raise ArturoError("Key Error", f"Key not found: {name}")
     if k in ("dictionary", "object"):
         if name is None:
             name = V.to_string(key)
         if name in container.data:
             return container.data[name]
+        if sort_key:
+            return V.NULL
         if k == "object":
             proto = getattr(container, "proto", None)
             proto_name = getattr(proto, "data", None)
             if proto_name:
                 spec = ev.ctx.library.lookup_type(proto_name) or {}
-                method = (spec.get("methods") or {}).get(name)
+                methods = spec.get("methods") or {}
+                # Upstream `get` on an Object never auto-invokes a method: it
+                # returns the member itself. The only invocation is the type's
+                # own `get` magic method (`x.magic.fetch(GetM)`), which handles
+                # keys that do not exist as plain fields:
+                #     define :person [get: method [what][ ... ]]
+                # A plain zero-arg method is therefore NOT called by `a\speak`
+                # - that needs `a: to :animal []!` or `do -> a\speak`.
+                if ev is not None and name not in container.data:
+                    magic = methods.get(MAGIC_GET)
+                    if magic is not None and getattr(magic, "is_method", False):
+                        prev = ev.ctx.this_obj
+                        ev.ctx.this_obj = container
+                        try:
+                            return ev.call(magic, [key], MAGIC_GET)
+                        finally:
+                            ev.ctx.this_obj = prev
+                method = methods.get(name)
                 if method is not None:
                     return method
-        raise ArturoError("Key Error", f"Key not found: {name}")
+        from ..errormsg import key_not_found_with_suggestions
+
+        raise key_not_found_with_suggestions(name, container)
     if k in ("block", "inline"):
+        if key.kind == "range":
+            data = container.data
+            total = len(data)
+            out = []
+            for i in range_values(key):
+                if i < 0 or i >= total:
+                    raise ArturoError("Index Error", f"Index out of bounds: {i}")
+                out.append(data[i])
+            return V.Block(out)
         index = to_int(key)
         n = len(container.data)
         if index < 0:
             index += n
         if index < 0 or index >= n:
-            raise ArturoError("Index Error", f"Index out of bounds: {to_int(key)}")
+            from ..errormsg import index_out_of_bounds
+
+            raise index_out_of_bounds(to_int(key), _preview(container), n - 1)
         return container.data[index]
     if k == "string":
+        if key.kind == "range":
+            chars = list(container.data)
+            total = len(chars)
+            out = []
+            for i in range_values(key):
+                if i < 0 or i >= total:
+                    raise ArturoError("Index Error", f"Index out of bounds: {i}")
+                out.append(chars[i])
+            return V.String("".join(out))
         index = to_int(key)
         n = len(container.data)
         if index < 0:
             index += n
         if index < 0 or index >= n:
-            raise ArturoError("Index Error", f"Index out of bounds: {to_int(key)}")
+            from ..errormsg import index_out_of_bounds
+
+            raise index_out_of_bounds(to_int(key), _preview(container), n - 1,
+                                      "String")
         return V.Char(container.data[index])
     if k == "date":
         from .. import nimtime
@@ -84,7 +154,15 @@ def get_value(ev, container: V.Value, key: V.Value) -> V.Value:
             return V.String(field)
         return V.Date(field)
     if k == "range":
-        values = [V.Integer(i) for i in range_values(container)]
+        values = range_items(container)
+        if key.kind == "range":
+            total = len(values)
+            out = []
+            for i in range_values(key):
+                if i < 0 or i >= total:
+                    raise ArturoError("Index Error", f"Index out of bounds: {i}")
+                out.append(values[i])
+            return V.Block(out)
         index = to_int(key)
         if index < 0:
             index += len(values)
@@ -94,7 +172,50 @@ def get_value(ev, container: V.Value, key: V.Value) -> V.Value:
     if k == "binary":
         index = to_int(key)
         return V.Integer(container.data[index])
+    if k == "complex":
+        # upstream: `a\re` / `a\real` / `a\0` => real part, `a\im` / `a\1` => imaginary
+        z = complex(container.data)
+        real, imag = z.real, z.imag
+        if isinstance(key, V.Integer):
+            index = to_int(key)
+            if index == 0:
+                return V.Floating(float(real))
+            if index == 1:
+                return V.Floating(float(imag))
+            raise ArturoError("Index Error", f"Index out of bounds: {index}")
+        field = name if name is not None else V.to_string(key)
+        if field in ("re", "real"):
+            return V.Floating(float(real))
+        if field in ("im", "imaginary"):
+            return V.Floating(float(imag))
+        raise ArturoError("Key Error", f"Key not found: {field}")
+    if k == "bytecode":
+        field = name if name is not None else V.to_string(key)
+        if field == "data":
+            return V.Block(list(container.data))
+        if field == "code":
+            return V.Block([V.Integer(b) for b in container.code])
+        raise ArturoError("Key Error", f"Key not found: {field}")
+    if k == "errorkind":
+        field = name if name is not None else V.to_string(key)
+        if field == "label":
+            return V.String(container.data)
+        if field == "description":
+            return V.String(container.description)
+        raise ArturoError("Key Error", f"Key not found: {field}")
+    if k == "error":
+        field = name if name is not None else V.to_string(key)
+        if field in ("kind", "message"):
+            return container.data[field]
+        raise ArturoError("Key Error", f"Key not found: {field}")
     fail(f"cannot get from {k}", "Type Error")
+
+
+def _preview(container: V.Value) -> str:
+    """Pretty-codified container, as upstream's error messages show it."""
+    from ..errormsg import preview
+
+    return preview(container)
 
 
 def set_value(ev, container: V.Value, key: V.Value, value: V.Value) -> None:
@@ -104,6 +225,17 @@ def set_value(ev, container: V.Value, key: V.Value, value: V.Value) -> None:
         # the live view serialises non-strings and deletes the variable
         # altogether when given ``null``/``nothing``
         container.data[name] = value
+        return
+    if k == "store":
+        from .databases import save_store, store_loaded
+
+        name = key.data if isinstance(key, (V.Literal, V.Word, V.String)) else V.to_string(key)
+        store_loaded(container, ev)
+        container.data[name] = value
+        if container.autosave:
+            save_store(container)
+        else:
+            container.pending = True
         return
     if k in ("dictionary", "object"):
         name = key.data if isinstance(key, (V.Literal, V.Word, V.String)) else V.to_string(key)
@@ -117,6 +249,20 @@ def set_value(ev, container: V.Value, key: V.Value, value: V.Value) -> None:
         if index < 0 or index >= n:
             raise ArturoError("Index Error", f"Index out of bounds: {to_int(key)}")
         container.data[index] = value
+        return
+    if k == "binary":
+        index = to_int(key)
+        n = len(container.data)
+        if index < 0 or index >= n:
+            raise ArturoError(
+                "Index Error", f"Index out of bounds: {to_int(key)} (binary holds {n} bytes)")
+        if value.kind != "integer":
+            raise ArturoError("Type Error", "binary values must be set to an integer byte (0..255)")
+        if value.data < 0 or value.data > 255:
+            raise ArturoError("Value Error", f"byte value out of range: {value.data}")
+        b = bytearray(container.data)
+        b[index] = value.data
+        container.data = bytes(b)
         return
     if k == "string":
         index = to_int(key)
@@ -201,7 +347,7 @@ def _remove(ev, args):
             setter(result)
         return result
 
-    if attr_true(ev, "key") and target.kind in ("dictionary", "object", "environment"):
+    if target.kind == "environment":
         key = value.data if isinstance(value, (V.Literal, V.Word, V.String)) else V.to_string(value)
         target.data.pop(key, None)
         return done(target)
@@ -235,9 +381,22 @@ def _remove(ev, args):
             target.data[:] = [existing for existing in target.data
                               if not any(V.same_value(existing, item) for item in items)]
         result = target
-    elif target.kind == "dictionary":
-        key = value.data if isinstance(value, (V.Literal, V.Word, V.String)) else V.to_string(value)
-        target.data.pop(key, None)
+    elif target.kind in ("dictionary", "object"):
+        # upstream: unless `.key` is given, dictionary entries are matched by VALUE
+        key_only = attr_true(ev, "key")
+        name = value.data if isinstance(value, (V.Literal, V.Word, V.String)) else V.to_string(value)
+        drop = []
+        for k, v in target.data.items():
+            if key_only:
+                matched = k == name
+            else:
+                matched = V.same_value(v, value)
+            if matched:
+                drop.append(k)
+                if once:
+                    break
+        for k in drop:
+            del target.data[k]
         result = target
     elif target.kind == "string":
         text = target.data
@@ -321,6 +480,19 @@ def _prepend(ev, args):
         else:
             collection.data.insert(0, value)
         result = collection
+    elif collection.kind == "binary":
+        if value.kind == "binary":
+            collection.data = value.data + collection.data
+        elif value.kind == "integer":
+            collection.data = int_to_binary(value.data) + collection.data
+        else:
+            fail("cannot prepend to binary", "Type Error")
+        result = collection
+    elif collection.kind == "char":
+        if value.kind in ("string", "char"):
+            result = V.String(V.to_string(value) + collection.data)
+        else:
+            fail("cannot prepend to char", "Type Error")
     elif collection.kind == "string":
         result = V.String(V.to_string(value) + collection.data)
     else:
@@ -349,12 +521,105 @@ def _size(ev, args):
     return V.Integer(collection_size(value))
 
 
+def _range_element(value: V.Range, index: int) -> V.Value:
+    """Materialise the ``index``-th value of a (possibly infinite) range."""
+    start, stop, step = value.data
+    backward = start > stop
+    step = abs(step) if step else 1
+    sign = -1 if backward else 1
+    at = start + sign * step * index
+    if getattr(value, "char", False):
+        return V.Char(chr(int(at)))
+    if isinstance(at, float):
+        return V.Floating(at)
+    return V.Integer(int(at))
+
+
+def _range_slice(value: V.Range, count: int, from_end: bool = False) -> V.Range:
+    """Return a range of the first/last ``count`` items (mirrors VRange HSlice)."""
+    start, stop, step = value.data
+    step = abs(step) if step else 1
+    backward = start > stop
+    sign = -1 if backward else 1
+    numeric = getattr(value, "numeric", True)
+    char = getattr(value, "char", False)
+    is_inf = (isinstance(stop, float) and stop in (float("inf"), float("-inf"))) \
+        or (isinstance(start, float) and start in (float("inf"), float("-inf")))
+    if is_inf:
+        total = count
+    else:
+        total = len(range_values(value))
+    m = min(count, total)
+    if from_end:
+        ns = start + sign * step * (total - m)
+        ne = start + sign * step * (total - 1)
+    else:
+        ns = start
+        ne = start + sign * step * (m - 1)
+    return V.Range(ns, ne, step, numeric, char)
+
+
+def _first_impl(value, count):
+    k = value.kind
+    if k == "string":
+        if count == 0:
+            return V.String("")
+        return V.String(value.data[:count])
+    if k == "binary":
+        if count == 0 or len(value.data) == 0:
+            return V.Binary(b"")
+        return V.Binary(value.data[:count])
+    if k == "range":
+        is_inf = (isinstance(value.data[1], float) and value.data[1] in (float("inf"), float("-inf"))) \
+            or (isinstance(value.data[0], float) and value.data[0] in (float("inf"), float("-inf")))
+        if count <= 1:
+            # upstream returns the first *value* for n in {0, 1}
+            return _range_element(value, 0)
+        if is_inf:
+            return _range_slice(value, count, from_end=False)
+        if len(range_values(value)) == 0:
+            return V.Range(value.data[0], value.data[0], value.data[2],
+                           getattr(value, "numeric", True), getattr(value, "char", False))
+        return _range_slice(value, count, from_end=False)
+    items = _items_of(None, value)
+    if count == 0:
+        return V.Block([])
+    return V.Block(items[:count])
+
+
+def _last_impl(value, count):
+    k = value.kind
+    if k == "string":
+        if count == 0:
+            return V.String("")
+        return V.String(value.data[-count:])
+    if k == "binary":
+        if count == 0 or len(value.data) == 0:
+            return V.Binary(b"")
+        return V.Binary(value.data[-count:])
+    if k == "range":
+        is_inf = (isinstance(value.data[1], float) and value.data[1] in (float("inf"), float("-inf"))) \
+            or (isinstance(value.data[0], float) and value.data[0] in (float("inf"), float("-inf")))
+        if count <= 1:
+            if is_inf:
+                return V.Floating(float("inf"))
+            total = len(range_values(value))
+            return _range_element(value, total - 1)
+        if is_inf:
+            return V.Floating(float("inf"))
+        return _range_slice(value, count, from_end=True)
+    items = _items_of(None, value)
+    if count == 0:
+        return V.Block([])
+    return V.Block(items[-count:])
+
+
 @pymeta(args={"collection": [":string", ":object", ":block", ":range"]}, returns=[":null", ":any"],
         doc="return the first item of the given collection",
         example=[
             "print first \"this is some text\"       ; t\nprint first [\"one\" \"two\" \"three\"]     ; one",
             "print first.n:2 [\"one\" \"two\" \"three\"] ; one two",
-            "it: to :iterator 5..7\nfirst it                               ; => 5\nfirst.n:2 it                           ; => [6 7]",
+            "it: iterator 5..7\nfirst it                               ; => 5\nfirst.n:2 it                           ; => [6 7]",
         ],
         attrs={"n": {"types": [":integer"], "description": "get first *n* items"}})
 @impl("first")
@@ -363,9 +628,16 @@ def _first(ev, args):
     n = attr(ev, "n", None)
     if n is not None:
         count = to_int(n)
-        if value.kind == "string":
-            return V.String(value.data[:count])
-        return V.Block(_items_of(ev, value)[:count])
+        if count < 0:
+            # upstream raises ValueError("negative number of elements")
+            raise ArturoError("Value Error", "negative number of elements")
+        return _first_impl(value, count)
+    if value.kind == "range":
+        return _range_element(value, 0)
+    if value.kind == "string":
+        return V.Char(value.data[0]) if value.data else V.NULL
+    if value.kind == "binary":
+        return V.Integer(value.data[0]) if value.data else V.NULL
     items = _items_of(ev, value)
     if not items:
         return V.NULL
@@ -385,9 +657,21 @@ def _last(ev, args):
     n = attr(ev, "n", None)
     if n is not None:
         count = to_int(n)
-        if value.kind == "string":
-            return V.String(value.data[-count:] if count else "")
-        return V.Block(_items_of(ev, value)[-count:] if count else [])
+        if count < 0:
+            # upstream raises ValueError("negative number of elements")
+            raise ArturoError("Value Error", "negative number of elements")
+        return _last_impl(value, count)
+    if value.kind == "range":
+        is_inf = (isinstance(value.data[1], float) and value.data[1] in (float("inf"), float("-inf"))) \
+            or (isinstance(value.data[0], float) and value.data[0] in (float("inf"), float("-inf")))
+        if is_inf:
+            return V.Floating(float("inf"))
+        total = len(range_values(value))
+        return _range_element(value, total - 1)
+    if value.kind == "string":
+        return V.Char(value.data[-1]) if value.data else V.NULL
+    if value.kind == "binary":
+        return V.Integer(value.data[-1]) if value.data else V.NULL
     items = _items_of(ev, value)
     if not items:
         return V.NULL
@@ -405,7 +689,7 @@ def _items_of(ev, value: V.Value) -> List[V.Value]:
     if k == "object":
         return [V.Block([V.String(key), val]) for key, val in value.data.items()]
     if k == "range":
-        return [V.Integer(i) for i in range_values(value)]
+        return range_items(value)
     if k == "binary":
         return [V.Integer(b) for b in value.data]
     return [value]
@@ -436,6 +720,11 @@ def _values(ev, args):
     value = args[0]
     if value.kind in ("dictionary", "object", "environment"):
         return V.Block(list(value.data.values()))
+    if value.kind in ("block", "inline"):
+        # upstream: `values` of a block is the block itself
+        return value
+    if value.kind == "range":
+        return V.Block(range_items(value))
     fail("cannot get values of non-dictionary", "Type Error")
 
 
@@ -467,7 +756,6 @@ def _key_q(ev, args):
 # ---------------------------------------------------------------------------
 # get / set
 # ---------------------------------------------------------------------------
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .field
 @pymeta(args={"collection": [":complex", ":string", ":error", ":errorkind", ":date", ":binary", ":dictionary", ":object", ":store", ":block", ":range", ":bytecode"], "index": [":any"]}, returns=":any",
         doc="get collection's item by given index",
         example=[
@@ -477,13 +765,12 @@ def _key_q(ev, args):
             "a: to :complex [1 2]\nprint a\\real                  ; 1.0\nprint a\\imaginary             ; 2.0\nprint a\\1                     ; 2.0",
             "define :person [\n    get: method [what][\n        (key? this what)? -> get.field this what    ; if the key exists, return the value\n                          -> \"DEFAULT\"              ; otherwise, do something else\n    ]\n]",
         ],
-        attrs=[])
+        attrs={"field": {"types": [":logical"], "description": "set field value, overriding type magic methods"}})
 @impl("get")
 def _get(ev, args):
     return get_value(ev, args[0], args[1])
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .field
 @pymeta(args={"collection": [":string", ":binary", ":dictionary", ":object", ":store", ":block", ":bytecode"], "index": [":any"], "value": [":any"]}, returns=":nothing",
         doc="set collection's item at index to given value",
         example=[
@@ -492,7 +779,7 @@ def _get(ev, args):
             "str: \"hello\"\nstr\\0: `x`\nprint str\n; xello",
             "define :person [\n    set: method [what, value][\n        ; do some processing...\n\n        set.field this what value\n        ; and actually set the value internally\n    ]\n]",
         ],
-        attrs=[])
+        attrs={"field": {"types": [":logical"], "description": "set field value, overriding type magic methods"}})
 @impl("set")
 def _set(ev, args):
     container, key, value = args
@@ -556,7 +843,21 @@ def _contains_at(collection, value, index) -> bool:
     if k in ("block", "inline"):
         return i < len(collection.data) and V.same_value(collection.data[i], value)
     if k == "string":
+        if isinstance(value, V.Regex):
+            # upstream: `.at` positions are rune offsets, and a regex anchors
+            # its search at that byte offset
+            return value.compiled.search(collection.data, i) is not None
         return collection.data.startswith(V.to_string(value), i)
+    if k == "binary":
+        # upstream: `asBytes` resolves a byte or a binary needle
+        if value.kind == "binary":
+            needle = bytes(value.data)
+        elif value.kind == "integer" and 0 <= value.data <= 255:
+            needle = bytes([value.data])
+        else:
+            return False
+        data = bytes(collection.data)
+        return len(needle) > 0 and data[i:i + len(needle)] == needle
     if k in ("dictionary", "object", "environment"):
         items = list(collection.data.values())
         return i < len(items) and V.same_value(items[i], value)
@@ -619,17 +920,22 @@ def _shallow_contains(collection, value) -> bool:
             return value.compiled.search(collection.data) is not None
         return V.to_string(value) in collection.data
     if k in ("dictionary", "object", "environment"):
-        name = value.data if isinstance(value, (V.Literal, V.Word, V.String)) else V.to_string(value)
-        return name in collection.data
+        # upstream: `contains? dict "John"` searches the VALUES, not the keys
+        return any(V.same_value(x, value) for x in collection.data.values())
     if k == "range":
+        # upstream compares against the range's own items (char-aware)
         return (V.same_value(collection, value) or
-                any(V.same_value(V.Integer(i), value) for i in range_values(collection)))
+                any(V.same_value(item, value) for item in range_items(collection)))
     if k == "null":
         return False
     if k == "binary":
+        # upstream (asBytes): a :binary or a 0..255 :integer is a byte
+        # subsequence; anything else simply is not in there (never an error)
         if value.kind == "binary":
-            return value.data in collection.data
-        return bytes([to_int(value)]) in collection.data
+            return bytes(value.data) in bytes(collection.data)
+        if value.kind == "integer" and 0 <= value.data <= 255:
+            return bytes(collection.data).find(bytes([value.data])) >= 0
+        return False
     return False
 
 
@@ -661,9 +967,25 @@ def _in(ev, args):
 @impl("index")
 def _index(ev, args):
     collection, value = args
+    if collection.kind in ("dictionary", "object", "environment"):
+        # upstream: index of a dictionary searches values and returns the key
+        for name, item in collection.data.items():
+            if V.same_value(item, value):
+                return V.String(name)
+        return V.NULL
     if collection.kind == "string":
         needle = V.to_string(value)
         found = collection.data.find(needle)
+        return V.Integer(found) if found >= 0 else V.NULL
+    if collection.kind == "binary":
+        # upstream (Collections.nim): the needle is searched as a byte sequence
+        if value.kind == "binary":
+            needle = bytes(value.data)
+        elif value.kind == "integer":
+            needle = bytes([value.data & 0xFF])
+        else:
+            return V.NULL
+        found = bytes(collection.data).find(needle)
         return V.Integer(found) if found >= 0 else V.NULL
     if collection.kind in ("block", "inline") and len(collection.data) >= 64:
         data = collection.data
@@ -698,7 +1020,7 @@ def _index(ev, args):
         doc="check if given collection is empty",
         example=[
             "empty? \"\"             ; => true\nempty? []             ; => true\nempty? #[]            ; => true\n\nempty? [1 \"two\" 3]    ; => false",
-            "it: to :iterator 1..2\nempty? it             ; => false\n@it\nempty? it             ; => true",
+            "it: iterator 1..2\nempty? it             ; => false\n@it\nempty? it             ; => true",
         ],
         attrs={})
 @impl("empty?")
@@ -749,6 +1071,8 @@ def _empty(ev, args):
 @impl("slice")
 def _slice(ev, args):
     collection, offset, length = args
+    setter = None
+    collection, setter = inplace(ev, collection)
     kind = collection.kind
     if kind == "string":
         # characters are code points, so a string slice is a plain str slice
@@ -758,19 +1082,26 @@ def _slice(ev, args):
             length.data if length.__class__ is V.Integer else to_int(length)) + 1
         if start < 0:
             start += len(data)
-        return V.String(data[start:end])
-    items = _items_of(ev, collection)
-    start = to_int(offset)
-    if length is None:
-        end = len(items)
+        result = V.String(data[start:end])
     else:
-        end = to_int(length) + 1
-    if start < 0:
-        start += len(items)
-    return V.Block(items[start:end])
+        items = _items_of(ev, collection)
+        start = to_int(offset)
+        if length is None:
+            end = len(items)
+        else:
+            end = to_int(length) + 1
+        if start < 0:
+            start += len(items)
+        chunk = items[start:end]
+        # upstream Collections.nim keeps the collection kind
+        result = V.Binary(bytes(to_int(x) for x in chunk)) if kind == "binary" \
+            else V.Block(chunk)
+    if setter:
+        setter(result)
+        return V.NOTHING
+    return result
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .exact
 @pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":block", ":range"]}, returns=[":string", ":block", ":nothing"],
         doc="reverse given collection",
         example=[
@@ -788,13 +1119,183 @@ def _reverse(ev, args):
         result = value
     elif value.kind == "string":
         result = V.String(value.data[::-1])
+    elif value.kind == "binary":
+        result = V.Binary(bytes(reversed(bytes(value.data))))
     elif value.kind == "dictionary":
         result = V.Dictionary(dict(reversed(list(value.data.items()))))
+    elif value.kind == "range":
+        # upstream: `.exact` keeps the step and the direction of the elements,
+        # otherwise the bounds are simply swapped and the step is re-derived
+        start, stop, step = value.data
+        is_inf = (isinstance(stop, float) and abs(stop) == float("inf")) \
+            or (isinstance(start, float) and abs(start) == float("inf"))
+        if attr_true(ev, "exact") or is_inf:
+            result = V.Range(stop, start, step,
+                             getattr(value, "numeric", True), getattr(value, "char", False))
+        else:
+            total = len(range_values(value))
+            last = start + (total - 1) * (abs(step) if start <= stop else -abs(step))
+            result = V.Range(last, start, step,
+                             getattr(value, "numeric", True), getattr(value, "char", False))
     else:
         result = value
     if setter:
         setter(result)
     return result
+
+
+#: Latin-1 diacritics folded onto their ASCII base by ``sort.as:`` (upstream
+#: ``helpers/unisort.nim`` transformations)
+_UNISORT_FOLD = {
+    "Á": "A", "À": "A", "Â": "A", "Ã": "A", "Ä": "A",
+    "É": "E", "È": "E", "Ê": "E", "Ë": "E",
+    "Í": "I", "Ì": "I", "Î": "I", "Ï": "I",
+    "Ó": "O", "Ò": "O", "Ô": "O", "Õ": "O", "Ö": "O",
+    "Ú": "U", "Ù": "U", "Û": "U", "Ü": "U",
+    "á": "a", "à": "a", "â": "a", "ã": "a", "ä": "a",
+    "é": "e", "è": "e", "ê": "e", "ë": "e",
+    "í": "i", "ì": "i", "î": "i", "ï": "i",
+    "ó": "o", "ò": "o", "ô": "o", "õ": "o", "ö": "o",
+    "ú": "u", "ù": "u", "û": "u", "ü": "u",
+}
+
+
+def _unisort_charset(locale: str):
+    """Upstream ``getCharsetForSorting``: digits + upper + lower index order."""
+    from ..charsets import CHARSETS
+
+    index = CHARSETS.get(locale)
+    if index is None:
+        return None
+    letters = index.replace("%", "")
+    return "0123456789" + letters.upper() + letters
+
+
+def _unisort_ngraphset(locale: str):
+    """Upstream ``getCharsetWithNgraphs``: the charset with graphs expanded.
+
+    ``%`` placeholders in the language index become its di-/trigraphs, first
+    capitalized then lowercased (so the positions line up with the charset).
+    """
+    from ..charsets import CHARSETS, NGRAPHS
+
+    index = CHARSETS.get(locale)
+    graphs = NGRAPHS.get(locale, "")
+    if index is None or not graphs:
+        return []
+    names = graphs.split(",")
+    units = []
+    i = 0
+    do_capitalize = True
+    for ch in "0123456789" + index.upper() + index:
+        if ch == "%":
+            units.append(names[i].capitalize() if do_capitalize else names[i])
+            if i + 1 < len(names):
+                i += 1
+            else:
+                i = 0
+                do_capitalize = False
+        else:
+            units.append(ch)
+    return units
+
+
+def _unisort_extras(locale: str) -> dict:
+    """Upstream ``transformations`` filtered by the language's extras.
+
+    Each extra character is folded onto the base letter it belongs to.
+    """
+    from ..charsets import EXTRAS
+
+    table = {}
+    for base, group in _UNISORT_FOLD_GROUPS.items():
+        for ch in group:
+            if ch not in EXTRAS.get(locale, ""):
+                continue
+            table[ch] = base
+            table[ch.upper()] = base.upper()
+    return table
+
+
+#: base letter -> the diacritic variants upstream folds onto it
+_UNISORT_FOLD_GROUPS = {
+    "a": "áàâãä", "e": "éèêë", "i": "íìîï", "o": "óòôõö", "u": "úùûü",
+}
+
+
+def _unisort_ngraph_symbols(text: str, ngraphset):
+    """Upstream ``getNextSymbol``: split into di-/tri-graphs greedily."""
+    symbols = []
+    i = 0
+    while i < len(text):
+        comb = text[i]
+        if i + 2 < len(text) and text[i:i + 3] in ngraphset:
+            symbols.append(text[i:i + 3])
+            i += 3
+            continue
+        if i + 1 < len(text) and text[i:i + 2] in ngraphset:
+            symbols.append(text[i:i + 2])
+            i += 2
+            continue
+        symbols.append(comb)
+        i += 1
+    return symbols
+
+
+def _unisort_compare(a: str, b: str, sensitive: bool = False,
+                     locale: str = "") -> int:
+    """Mirror upstream ``unicmp``: compare positions in the language index.
+
+    Characters outside the index fall back to their code point; ties are
+    broken by the (byte) length difference of the two strings.
+    """
+    charset = _unisort_charset(locale)
+    if charset is None:
+        # unknown locale: fold diacritics and compare plainly
+        xa = "".join(_UNISORT_FOLD.get(ch, ch) for ch in (a if sensitive else a.lower()))
+        xb = "".join(_UNISORT_FOLD.get(ch, ch) for ch in (b if sensitive else b.lower()))
+        if xa != xb:
+            return (xa > xb) - (xa < xb)
+        return (len(a.encode()) > len(b.encode())) - (len(a.encode()) < len(b.encode()))
+
+    extras = _unisort_extras(locale)
+    ngraphset = _unisort_ngraphset(locale)
+    positions = {ch: i for i, ch in enumerate(charset)}
+    ngraph_positions = {g: i for i, g in enumerate(ngraphset)}
+
+    def transform(ch):
+        return extras.get(ch, ch)
+
+    if not ngraphset:
+        xr = [transform(ch) for ch in a]
+        yr = [transform(ch) for ch in b]
+    else:
+        xr = [transform(ch) for ch in _unisort_ngraph_symbols(a, ngraphset)]
+        yr = [transform(ch) for ch in _unisort_ngraph_symbols(b, ngraphset)]
+
+    for i in range(min(len(xr), len(yr))):
+        xc, yc = xr[i], yr[i]
+        if not sensitive:
+            xc, yc = xc.lower(), yc.lower()
+        if ngraphset:
+            xri = ngraph_positions.get(xc, -1)
+            yri = ngraph_positions.get(yc, -1)
+        else:
+            xri = positions.get(xc, -1)
+            yri = positions.get(yc, -1)
+        if xri == -1 or yri == -1:
+            # not in the index: compare the symbols themselves (a graph is
+            # a string, hence the plain string comparison)
+            if sensitive:
+                xl, yl = xr[i], yr[i]
+            else:
+                xl, yl = xr[i].lower(), yr[i].lower()
+            result = (xl > yl) - (xl < yl)
+        else:
+            result = xri - yri
+        if result != 0:
+            return result
+    return len(a.encode()) - len(b.encode())
 
 
 def sort_key(parts):
@@ -819,7 +1320,6 @@ def _sort_key_value(value: V.Value, parts=None, sensitive: bool = False):
     return (3, V.to_string(value))
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .as
 @pymeta(args={"collection": [":literal", ":pathliteral", ":dictionary", ":block"]}, returns=[":block", ":nothing"],
         doc="sort given collection in ascending order",
         example=[
@@ -843,6 +1343,30 @@ def _sort(ev, args):
     sensitive = attr_true(ev, "sensitive")
     by = attr(ev, "by", None)
     by_values = attr_true(ev, "values")
+    lang = attr(ev, "as", None)
+    if lang is not None:
+        # `.as: 'xx` uses upstream's language-aware (accent-folding) ordering
+        lang_name = lang.data if isinstance(lang, (V.Literal, V.String, V.Word)) else V.to_string(lang)
+        from functools import cmp_to_key as _ctk
+
+        def _unicode_cmp(a, b):
+            av = a[1] if by_values else V.String(a[0]) if isinstance(a, tuple) else a
+            bv = b[1] if by_values else V.String(b[0]) if isinstance(b, tuple) else b
+            c = _unisort_compare(V.to_string(av), V.to_string(bv), sensitive,
+                                 lang_name)
+            return -c if descending else c
+
+        if collection.kind in ("block", "inline"):
+            collection.data.sort(key=_ctk(_unicode_cmp))
+        elif collection.kind == "dictionary":
+            items = sorted(collection.data.items(), key=_ctk(_unicode_cmp))
+            collection = V.Dictionary(dict(items))
+        else:
+            fail("cannot sort value", "Type Error")
+        result = collection
+        if setter:
+            setter(result)
+        return result
 
     key_parts = None
     if by is not None:
@@ -880,7 +1404,15 @@ def _sort(ev, args):
             def _by_key(item):
                 target = item
                 for part in key_parts:
-                    target = get_value(ev, target, part)
+                    if target.kind not in ("dictionary", "object", "store",
+                                           "environment", "block", "inline",
+                                           "string", "range", "binary", "date",
+                                           "complex", "errorkind", "error",
+                                           "bytecode"):
+                        # `sort.by: 'x` on plain numbers/strings: there is no
+                        # field to fetch, so the item itself is the key
+                        return target
+                    target = get_value(ev, target, part, sort_key=True)
                 return target
 
             collection.data.sort(
@@ -916,7 +1448,6 @@ def _sort(ev, args):
     return result
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .descending
 @pymeta(args={"collection": [":block"]}, returns=":logical",
         doc="check if given collection is already sorted",
         example=[
@@ -927,8 +1458,10 @@ def _sort(ev, args):
 @impl("sorted?")
 def _sorted_q(ev, args):
     items = _items_of(ev, args[0])
+    descending = attr_true(ev, "descending")
     for a, b in zip(items, items[1:]):
-        if compare(a, b, ev=ev) > 0:
+        c = compare(a, b, ev=ev)
+        if (c < 0) if descending else (c > 0):
             return V.Logical(False)
     return V.Logical(True)
 
@@ -959,28 +1492,37 @@ def _shuffle(ev, args):
     return result
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .id
-@pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":block"]}, returns=[":block", ":nothing"],
+@pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":block"]}, returns=[":string", ":block", ":nothing"],
         doc="get given collection without duplicates",
         example=[
             "arr: [1 2 4 1 3 2]\nprint unique arr              ; 1 2 4 3",
             "arr: [1 2 4 1 3 2]\nunique 'arr\nprint arr                     ; 1 2 4 3",
             "unique.id \"user-\"   ; => user-67915b7a409e222b2f9a6bed",
         ],
-        attrs=[])
+        attrs={"id": {"types": [":logical"], "description": "generate unique id using given prefix"}})
 @impl("unique")
 def _unique(ev, args):
     arg = args[0]
     cls = arg.__class__
+    if attr_true(ev, "id"):
+        # upstream: unique.id "prefix" generates a fresh unique id string
+        import secrets
+        return V.String(V.to_string(arg) + secrets.token_hex(12))
+    if isinstance(arg, V.String):
+        # upstream: dedupe individual (unicode) characters, first occurrence wins
+        return V.String("".join(dict.fromkeys(arg.data)))
     if cls is not V.Literal and cls is not V.PathLiteral:
         # a plain argument is never mutated, so skip the defensive copy
         if arg.kind not in ("block", "inline"):
             fail("cannot get unique items of non-block", "Type Error")
         return V.Block(_dedupe(arg.data))
     value, setter = inplace(ev, arg)
-    if value.kind not in ("block", "inline"):
+    if value.kind in ("block", "inline"):
+        value.data[:] = _dedupe(value.data)
+    elif value.kind == "string":
+        value.data = "".join(dict.fromkeys(value.data))
+    else:
         fail("cannot get unique items of non-block", "Type Error")
-    value.data[:] = _dedupe(value.data)
     if setter:
         setter(value)
     return value
@@ -1005,6 +1547,8 @@ def distinct(ev: "Evaluator", x: V.Value) -> V.Value:
 def _flatten(ev, args):
     """Flatten nested blocks (deep by default, ``.once`` for one level)."""
     value = args[0]
+    setter = None
+    value, setter = inplace(ev, value)
     depth = attr(ev, "depth", None)
     limit = to_int(depth) if depth is not None else -1
     if attr_true(ev, "once"):
@@ -1030,9 +1574,13 @@ def _flatten(ev, args):
                     continue
             append(item)
         if not nested:
-            return V.Block(nxt)
+            result = V.Block(nxt)
+            break
         level = nxt
         depth += 1
+    if setter:
+        setter(result)
+    return result
 
 
 @pymeta(args={"value": [":literal", ":pathliteral", ":any"], "times": [":integer"]}, returns=[":string", ":block"],
@@ -1047,14 +1595,23 @@ def _flatten(ev, args):
 @impl("repeat")
 def _repeat(ev, args):
     value, count = args[0], args[1]
+    setter = None
+    value, setter = inplace(ev, value)
     n = to_int(count)
     if value.kind == "string":
-        return V.String(value.data * n)
-    if value.kind in ("block", "inline"):
-        return V.Block(value.data * n)
-    if value.kind == "char":
-        return V.String(value.data * n)
-    return V.Block([value] * n)
+        result = V.String(value.data * n)
+    elif value.kind in ("block", "inline"):
+        result = V.Block(value.data * n)
+    elif value.kind == "binary":
+        result = V.Binary(bytes(value.data) * n)
+    elif value.kind == "char":
+        result = V.String(value.data * n)
+    else:
+        result = V.Block([value] * n)
+    if setter:
+        setter(result)
+        return V.NOTHING
+    return result
 
 
 @pymeta(args={"from": [":integer", ":char"], "to": [":integer", ":floating", ":char"]}, returns=":range",
@@ -1072,6 +1629,11 @@ def _range(ev, args):
     a, b = args[0], args[1]
     step = attr(ev, "step", None)
     n = to_int(step) if step is not None else 1
+    if n == 0:
+        # upstream refuses a zero step outright
+        raise ArturoError("Value Error",
+                          "Problem when creating Range\n \n"
+                          "Attribute step can't be 0!")
     def bound(value):
         if value.kind == "floating" and value.data in (float("inf"), float("-inf")):
             return value.data
@@ -1095,6 +1657,16 @@ def _fill(dims: List[int], value: V.Value, level: int = 0) -> V.Block:
 def _array_values(ev, args):
     value = args[0]
     of = attr(ev, "of", None)
+    if value.kind == "string" and of is None:
+        # upstream reads the given file's lines (``array "script.art"``)
+        import os
+
+        from ..errormsg import file_not_found
+
+        if not os.path.isfile(value.data):
+            raise file_not_found(value.data)
+        with open(value.data, "r", encoding="utf-8") as fh:
+            return V.Block([V.String(line) for line in fh.read().splitlines()])
     if of is not None:
         if of.kind in ("block", "inline"):
             dims = [to_int(x) for x in of.data]
@@ -1104,9 +1676,7 @@ def _array_values(ev, args):
     if isinstance(value, V.Block):
         return V.Block(ev.collect_block(value))
     if value.kind == "range":
-        from .iterators import range_values
-
-        return V.Block([V.Integer(i) for i in range_values(value)])
+        return V.Block(range_items(value))
     return V.Block([value])
 
 
@@ -1187,7 +1757,10 @@ def total(ev: "Evaluator", x: V.Value) -> int:
         attrs={"left": {"types": [":logical"], "description": "left rotation"}})
 @impl("rotate")
 def _rotate(ev, args):
-    collection, amount = args[0], args[1]
+    collection = args[0]
+    setter = None
+    collection, setter = inplace(ev, collection)
+    amount = args[1]
     items = _items_of(ev, collection)
     if not items:
         return collection
@@ -1197,8 +1770,12 @@ def _rotate(ev, args):
     else:
         rotated = items[-n:] + items[:-n] if n else items[:]
     if collection.kind == "string":
-        return V.String("".join(V.to_string(x) for x in rotated))
-    return V.Block(rotated)
+        result = V.String("".join(V.to_string(x) for x in rotated))
+    else:
+        result = V.Block(rotated)
+    if setter:
+        setter(result)
+    return result
 
 
 @pyword(name="clip")
@@ -1229,7 +1806,6 @@ def _sample(ev, args):
     return _random.choice(items)
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .by .repeated .count
 @pymeta(args={"collection": [":block"]}, returns=":block",
         doc="get all possible permutations of the elements in given collection",
         example=[
@@ -1237,39 +1813,56 @@ def _sample(ev, args):
             "permutate.by:2 [A B C]\n; => [[A B] [A C] [B A] [B C] [C A] [C B]]\n\npermutate.repeated.by:2 [A B C]\n; => [[A A] [A B] [A C] [B A] [B B] [B C] [C A] [C B] [C C]]\n\npermutate.repeated.by:3 [A B]\n; => [[A A A] [A A B] [A B A] [A B B] [B A A] [B A B] [B B A] [B B B]]",
             "permutate.count [A B C]\n; => 6\n\npermutate.count.repeated.by:2 [A B C]\n; => 9",
         ],
-        attrs={"size": {"types": [":integer"], "description": "number of elements per permutation"}, "exact": {"types": [":integer"], "description": "treat as combinations of given size"}, "combinations": {"types": [":logical"], "description": "generate combinations instead of permutations"}})
+        attrs={"by": {"types": [":integer"], "description": "number of elements per permutation"},
+               "repeated": {"types": [":logical"], "description": "allow repetitions"},
+               "count": {"types": [":logical"], "description": "return the total number of permutations"}})
 @impl("permutate")
 def _permutate(ev, args):
-    from itertools import permutations, combinations
+    from itertools import permutations, product
 
     items = _items_of(ev, args[0])
-    size = attr(ev, "size", None)
-    kind = attr(ev, "exact", None)
-    n = len(items) if size is None else to_int(size)
-    if attr_true(ev, "combinations") or kind is not None:
-        combos = combinations(items, n)
+    by = attr(ev, "by", None)
+    size = to_int(by) if by is not None else len(items)
+    repeated = attr_true(ev, "repeated")
+    if attr_true(ev, "count"):
+        return V.Integer(_count_permutations(len(items), size, repeated))
+    if size < 0 or (size > len(items) and not repeated):
+        return V.Block([])
+    if repeated:
+        combos = product(items, repeat=size)
     else:
-        combos = permutations(items, n)
+        combos = permutations(items, size)
     return V.Block([V.Block(list(c)) for c in combos])
+
+
+def _count_permutations(n: int, size: int, repeated: bool) -> int:
+    """Upstream ``countPermutations`` (helpers/combinatorics.nim)."""
+    from math import factorial
+
+    if size < 0 or (size > n and not repeated):
+        return 0
+    if repeated:
+        return n ** size
+    return factorial(n) // factorial(n - size)
 
 
 def _take_text(collection, chunk):
     if collection.kind == "string":
         return V.String("".join(V.to_string(x) for x in chunk))
+    if collection.kind == "binary":
+        return V.Binary(bytes(to_int(x) for x in chunk))
     if collection.kind in ("block", "inline"):
         return V.Block(list(chunk))
     return V.Block(list(chunk))
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .iterator
 @pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":object", ":block", ":range"], "number": [":integer"]}, returns=[":string", ":object", ":block", ":nothing"],
         doc="keep first N elements from given collection",
         example=[
             "str: \"some text\"\ntake str 4              ; => some\ntake str neg 4          ; => text\n\ntake 1..3 2             ; => [1 2]",
             "arr: @1..10\ntake 'arr 3                   \narr                     ; => arr: [1 2 3]",
             "take [1 2 3] 3          ; => [1 2 3]\ntake [1 2 3] 4          ; => [1 2 3]",
-            "it: to :iterator 1..6\ntake it 3               ; => [1 2 3]",
-            "lazy: take.iterator 1..6 3\nto :block lazy          ; => [1 2 3]",
+            "it: iterator 1..6\ntake it 3               ; => [1 2 3]",
         ],
         attrs={"last": {"types": [":logical"], "description": ""}, "times": {"types": [":logical"], "description": ""}})
 @builtin("take", arity=2)
@@ -1278,16 +1871,38 @@ def _take(ev, args):
     value, setter = inplace(ev, collection)
     times = attr(ev, "times", None)
     n = to_int(args[1]) if len(args) > 1 else (to_int(times) if times is not None else 1)
-    last = attr_true(ev, "last")
-    items = _items_of(ev, value)
-    chunk = items[-n:] if last else items[:n]
-    result = _take_text(value, chunk)
+    if attr_true(ev, "last"):
+        # `.last` takes from the end; a negative count flips it back
+        n = -abs(n) if n >= 0 else abs(n)
+    k = value.kind
+    if k == "string":
+        # upstream: a negative count takes the LAST |n| characters and
+        # saturates to the whole string when |n| exceeds its length
+        text = value.data
+        if n >= 0:
+            result = V.String(text[:n])
+        else:
+            result = V.String(text if -n >= len(text) else text[len(text) + n:])
+    elif k == "range":
+        items = range_items(value)
+        if n >= 0:
+            chunk = items[:n]
+        else:
+            chunk = items[len(items) + n:] if len(items) >= -n else items
+        result = V.Block(chunk)
+    else:
+        items = _items_of(ev, value)
+        if n >= 0:
+            chunk = items[:n]
+        else:
+            chunk = items[len(items) + n:] if len(items) >= -n else items
+        result = _take_text(value, chunk)
     if setter:
         setter(result)
+        return V.NOTHING
     return result
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .iterator
 @pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":object", ":block"]}, returns=[":string", ":object", ":block", ":nothing"],
         doc="remove first item from given collection",
         example=[
@@ -1297,8 +1912,7 @@ def _take(ev, args):
             "drop [1 2 3]                ; => [2 3]",
             "drop.times:1 [1 2 3]        ; => [2 3]\ndrop.times:2 [1 2 3]        ; => [3]\ndrop.times:3 [1 2 3]        ; => []\ndrop.times:4 [1 2 3]        ; => []",
             "drop.times: neg 1 [1 2 3]   ; => [1 2]\ndrop.times: neg 2 [1 2 3]   ; => [1]",
-            "it: to :iterator 1..6\ndrop.times:2 it\nto :block it                ; => [3 4 5 6]",
-            "lazy: drop.iterator.times:2 [1 2 3 4 5]\nto :block lazy              ; => [3 4 5]",
+            "it: iterator 1..6\ndrop.times:2 it\nto :block it                ; => [3 4 5 6]",
         ],
         attrs={"last": {"types": [":logical"], "description": ""}, "times": {"types": [":integer"], "description": "remove multiple items"}})
 @builtin("drop", arity=1)
@@ -1307,19 +1921,33 @@ def _drop(ev, args):
     value, setter = inplace(ev, collection)
     times = attr(ev, "times", None)
     n = to_int(times) if times is not None else 1
-    last = attr_true(ev, "last")
-    items = _items_of(ev, value)
-    if n < 0:
-        chunk = items[:n] if not last else items[:len(items) + n]
+    k = value.kind
+    if attr_true(ev, "last"):
+        # `.last` drops from the end; a negative count flips it back
+        n = -abs(n) if n >= 0 else abs(n)
+    count = -n if n < 0 else n
+    if k == "string":
+        text = value.data
+        total = len(text)
+        if n >= 0:
+            chunk = text[min(n, total):]
+        else:
+            chunk = text[:max(total - count, 0)]
+        result = V.String(chunk)
     else:
-        chunk = items[:-n] if last else items[n:]
-    result = _take_text(value, chunk)
+        items = _items_of(ev, value)
+        total = len(items)
+        if n >= 0:
+            chunk = items[min(n, total):]
+        else:
+            chunk = items[:max(total - count, 0)]
+        result = _take_text(value, chunk)
     if setter:
         setter(result)
+        return V.NOTHING
     return result
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .times
 @pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":block"]}, returns=[":string", ":block", ":nothing"],
         doc="remove last item from given collection",
         example=[
@@ -1336,11 +1964,22 @@ def _chop(ev, args):
     value = args[0]
     setter = None
     value, setter = inplace(ev, value)
+    times = attr(ev, "times", None)
+    n = to_int(times) if times is not None else 1
+    # upstream: `.times: k` chops like `drop.times: neg k` does
     if value.kind in ("block", "inline") and value.data:
-        value.data.pop()
+        total = len(value.data)
+        if n < 0:
+            del value.data[:min(-n, total)]
+        else:
+            del value.data[max(total - n, 0):]
         result = value
     elif value.kind == "string":
-        result = V.String(value.data[:-1])
+        text = value.data
+        if n < 0:
+            result = V.String(text[min(-n, len(text)):])
+        else:
+            result = V.String(text[:max(len(text) - n, 0)])
     else:
         result = value
     if setter:
@@ -1391,18 +2030,24 @@ def _extend(ev, args):
 def _squeeze(ev, args):
     """Collapse adjacent duplicate elements."""
     value = args[0]
+    setter = None
+    value, setter = inplace(ev, value)
     if value.kind == "string":
         out = []
         for ch in value.data:
             if not out or out[-1] != ch:
                 out.append(ch)
-        return V.String("".join(out))
-    items = _items_of(ev, value)
-    out = []
-    for item in items:
-        if not out or not V.same_value(out[-1], item):
-            out.append(item)
-    return V.Block(out)
+        result = V.String("".join(out))
+    else:
+        items = _items_of(ev, value)
+        out = []
+        for item in items:
+            if not out or not V.same_value(out[-1], item):
+                out.append(item)
+        result = V.Block(out)
+    if setter:
+        setter(result)
+    return result
 
 
 @pymeta(args={"collection": [":literal", ":pathliteral"]}, returns=":any",
@@ -1412,12 +2057,18 @@ def _squeeze(ev, args):
             "a: \"Arturoo\"\nb: pop 'a\n\ninspect a     ; Arturo :string\ninspect b     ; o :char\n\nb: pop.n: 3 'a\n\ninspect a     ; Art :string\ninspect b     ; uro :string",
         ],
         attrs={"n": {"types": [":integer"], "description": "remove multiple items. (Must be greater than 0.)"}})
-@builtin("pop", arity=1)
+@builtin("pop")
 def _pop(ev, args):
     value, setter = inplace(ev, args[0])
+    if setter is None:
+        # upstream takes {Literal, PathLiteral} only: `pop [1 2 3]` is a Type Error
+        fail("cannot pop from a temporary value", "Type Error")
     n = attr(ev, "n", None)
     count = to_int(n) if n is not None else 1
+    if count <= 0:
+        fail("attribute 'n' can't be 0 or negative", "Value Error")
     if value.kind in ("block", "inline"):
+        # asking for more than there is gets us whatever there is
         taken = value.data[-count:]
         del value.data[-count:]
         if setter:
@@ -1431,7 +2082,7 @@ def _pop(ev, args):
         if setter:
             setter(value)
         if n is None:
-            return V.Char(taken[-1]) if taken else V.String("")
+            return V.Char(taken[-1]) if taken else V.NULL
         return V.String(taken)
     fail("cannot pop from value", "Type Error")
 
@@ -1441,7 +2092,6 @@ def dump(x: V.Value) -> V.Value:
     """identity - evaluate to the given value (pyart extension)"""
     return x
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .with .lower
 @pymeta(args={"source": [":string", ":block"]}, returns=":dictionary",
         doc="create dictionary from given block or file, by evaluating and retrieving all defined symbols",
         example=[
@@ -1450,12 +2100,27 @@ def dump(x: V.Value) -> V.Value:
             "e: #.lower [\n    Name: \"John\"\n    suRnaMe: \"Doe\"\n    AGE: 35\n]\n; e: [name:John, surname:Doe, age:35]",
             "entity: \"EU\"\n\nlocation: dictionary.with: [entity][\n    country: \"Spain\"\n]\n\nprint location\\entity   ; => EU",
         ],
-        attrs={"raw": {"types": [":logical"], "description": "create dictionary from raw block"}})
+        attrs={"with": {"types": [":block"], "description": "embed given symbols"},
+               "raw": {"types": [":logical"], "description": "create dictionary from raw block"},
+               "lower": {"types": [":logical"], "description": "automatically convert all keys to lowercase"}})
 @builtin("dictionary", arity=1)
 def _dictionary(ev, args):
     value = args[0]
     if value.kind == "dictionary":
         return value
+    if value.kind == "string":
+        # upstream loads a json file (``dictionary "data.json"``)
+        import json
+        import os
+
+        from ..errormsg import file_not_found
+
+        if not os.path.isfile(value.data):
+            raise file_not_found(value.data)
+        with open(value.data, "r", encoding="utf-8") as fh:
+            from ..marshal import to_value
+
+            return to_value(json.load(fh))
     if not isinstance(value, V.Block):
         fail("cannot convert to dictionary", "Type Error")
     if attr_true(ev, "raw"):
@@ -1489,8 +2154,29 @@ def _dictionary(ev, args):
             # blocks are lazy values: they are *not* executed here
             result.data[key] = group[0]
         else:
-            result.data[key] = ev.do_block(V.Block(group))
+            # internal evaluation must not leak onto the shared value stack -
+            # an enclosing `@[...]` would sweep the intermediate pushes in
+            ctx = ev.ctx
+            saved = ctx.no_push
+            ctx.no_push = True
+            try:
+                result.data[key] = ev.do_block(V.Block(group))
+            finally:
+                ctx.no_push = saved
         i = j
+    # `.with` embeds the *current* values of the given symbols
+    with_attr = attr(ev, "with", None)
+    if isinstance(with_attr, V.Block):
+        for item in with_attr.data:
+            if not isinstance(item, (V.Word, V.Literal)):
+                fail("cannot embed non-symbol in dictionary", "Type Error")
+            name = item.data
+            if name not in ev.ctx.syms:
+                from ..errormsg import symbol_not_found
+                raise symbol_not_found(name)
+            result.data[name] = ev.ctx.syms[name]
+    if attr_true(ev, "lower"):
+        result = V.Dictionary({k.lower(): v for k, v in result.data.items()})
     return result
 
 @pymeta(args={"collection": [":block"]}, returns=[":integer", ":block"],
@@ -1552,47 +2238,68 @@ def _decouple(ev, args):
     width = min(len(rows), min(len(r) for r in rows))
     return V.Block([V.Block([r[i] for r in rows]) for i in range(width)])
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .index
+def _minmax(ev, value, want_max: bool):
+    """Shared body of ``min``/``max``, including the ``.index`` attribute."""
+    from . import compare
+
+    if value.kind == "range":
+        # upstream: ranges are ordered along their direction, not by comparing
+        start, stop, step = value.data
+        is_inf = (isinstance(stop, float) and abs(stop) == float("inf")) \
+            or (isinstance(start, float) and abs(start) == float("inf"))
+        forward = start <= stop
+        if is_inf:
+            if want_max:
+                return V.Integer(0) if attr_true(ev, "index") else (
+                    V.Floating(float("inf")) if forward else _range_element(value, 0))
+            return V.Integer(0) if attr_true(ev, "index") else (
+                _range_element(value, 0) if forward else V.Floating(float("-inf")))
+        total = len(range_values(value))
+        at_end = want_max == forward
+        idx = total - 1 if at_end else 0
+        if attr_true(ev, "index"):
+            return V.Integer(idx)
+        return _range_element(value, idx)
+    if value.kind in ("block", "inline"):
+        items = value.data
+    elif value.kind in ("dictionary", "object"):
+        items = list(value.data.values())
+    else:
+        # upstream takes {Block,Range} only: no strings, no scalars
+        fail("cannot get maximum/minimum of value", "Type Error")
+    if not items:
+        return V.NULL
+    best = items[0]
+    best_i = 0
+    for i, item in enumerate(items[1:], 1):
+        c = compare(item, best, ev=ev)
+        if c > 0 if want_max else c < 0:
+            best = item
+            best_i = i
+    if attr_true(ev, "index"):
+        return V.Integer(best_i)
+    return best
+
+
 @pymeta(args={"collection": [":block", ":range"]}, returns=[":null", ":any"],
         doc="get minimum element in given collection",
         example=[
             "print min [4 2 8 5 1 9]       ; 1",
         ],
-        attrs=[])
+        attrs={"index": {"types": [":logical"], "description": "get index of the minimum element"}})
 @impl("min")
 def _min(ev, args):
-    from . import compare
+    return _minmax(ev, args[0], False)
 
-    value = args[0]
-    items = value.data if isinstance(value, V.Block) else [value]
-    if not items:
-        return V.NULL
-    best = items[0]
-    for item in items[1:]:
-        if compare(item, best, ev=ev) < 0:
-            best = item
-    return best
-
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .index
 @pymeta(args={"collection": [":block", ":range"]}, returns=[":null", ":any"],
         doc="get maximum element in given collection",
         example=[
             "print max [4 2 8 5 1 9]       ; 9",
         ],
-        attrs=[])
+        attrs={"index": {"types": [":logical"], "description": "get index of the maximum element"}})
 @impl("max")
 def _max(ev, args):
-    from . import compare
-
-    value = args[0]
-    items = value.data if isinstance(value, V.Block) else [value]
-    if not items:
-        return V.NULL
-    best = items[0]
-    for item in items[1:]:
-        if compare(item, best, ev=ev) > 0:
-            best = item
-    return best
+    return _minmax(ev, args[0], True)
 
 _pred("zero?", lambda x: x == 0)
 
@@ -1610,15 +2317,13 @@ _pred("one?", lambda x: x == 1)
 @impl("one?")
 def _one_q(ev, args):
     value = args[0]
-    if value.kind in ("block", "inline"):
-        return V.Logical(len(value.data) == 1)
-    if value.kind in ("dictionary", "object", "environment"):
-        return V.Logical(len(value.data) == 1)
+    k = value.kind
+    if k in ("string", "block", "inline", "range", "dictionary", "object", "binary"):
+        return V.Logical(collection_size(value) == 1)
     if is_num(value):
         return V.Logical(to_number(value) == 1)
-    if value.kind == "null":
-        return V.Logical(False)
-    return V.Logical(True)
+    # upstream: every other kind (null, nothing, ...) is `false`
+    return V.Logical(False)
 
 @pymeta(args={"number": [":null", ":integer", ":floating", ":string", ":dictionary", ":block", ":range"]}, returns=":logical",
         doc="check if given number or collection size is zero",
@@ -1632,7 +2337,14 @@ def _one_q(ev, args):
 @impl("zero?")
 def _zero(ev, args):
     value = args[0]
-    return V.Logical(is_num(value) and to_number(value) == 0)
+    k = value.kind
+    # upstream: numbers compare against 0, collections against their size,
+    # everything else (null, nothing, ...) is `true`
+    if k in ("string", "block", "inline", "range", "dictionary", "object", "binary"):
+        return V.Logical(collection_size(value) == 0)
+    if is_num(value):
+        return V.Logical(to_number(value) == 0)
+    return V.Logical(True)
 
 @pymeta(args={"collection": [":string", ":literal", ":pathliteral", ":block"]}, returns=[":block", ":nothing"],
         doc="split collection into parts based on criteria",
@@ -1652,6 +2364,8 @@ def _split_builtin(ev, args):
 def _split(ev, args):
     """`split` - split a collection/string into parts (see Collections.nim)."""
     text = args[0]
+    setter = None
+    text, setter = inplace(ev, text)
     by = attr(ev, "by", None)
     words = attr_true(ev, "words")
     lines = attr_true(ev, "lines")
@@ -1659,57 +2373,124 @@ def _split(ev, args):
     regex = attr(ev, "regex", None)
     every = attr(ev, "every", None)
     at = attr(ev, "at", None)
-    want_path = attr_true(ev, "path")
+    want_path = attr(ev, "path", None) is not None
+
+    def finish(out):
+        if setter:
+            setter(out)
+        return out
+
+    if text.kind in ("block", "inline") and by is None and regex is None \
+            and every is None and at is None and not words and not lines \
+            and not whitespace and not want_path:
+        # upstream: without any criterion a block is returned unchanged
+        return text
+
+    # upstream evaluates string criteria in this order: words, lines, path,
+    # by, at, every -- whichever comes first wins
+    if text.kind == "string":
+        s_now = text.data
+        if words:
+            return finish(V.Block([V.String(x) for x in s_now.split()]))
+        if lines:
+            return finish(V.Block([V.String(x) for x in s_now.splitlines()]))
+        if want_path:
+            import os
+
+            return finish(V.Block([V.String(part) for part in s_now.split(os.sep) if part]))
+        if by is not None and not isinstance(by, V.Regex) and by.kind not in ("block", "inline"):
+            sep = V.to_string(by)
+            if sep == "":
+                return finish(V.Block([V.String(c) for c in s_now]))
+            return finish(V.Block([V.String(x) for x in s_now.split(sep)]))
+        if by is not None and isinstance(by, V.Regex):
+            return finish(V.Block([V.String(x) for x in by.compiled.split(s_now)]))
+        if at is not None:
+            index = to_int(at)
+            return finish(V.Block([V.String(s_now[:index]), V.String(s_now[index:])]))
+        if every is not None:
+            n = to_int(every)
+            if n <= 0:
+                fail("chunk size must be greater than 0", "Value Error")
+            return finish(V.Block([V.String(s_now[i:i + n]) for i in range(0, len(s_now), n)]))
 
     if every is not None:
         n = to_int(every)
         if n <= 0:
-            n = 1
+            # upstream raises: this is not a silent no-op
+            fail("chunk size must be greater than 0", "Value Error")
         if text.kind in ("block", "inline"):
             items = list(text.data)
-            return V.Block([V.Block(items[i:i + n]) for i in range(0, len(items), n)])
+            return finish(V.Block([V.Block(items[i:i + n]) for i in range(0, len(items), n)]))
         s = V.to_string(text)
-        return V.Block([V.String(s[i:i + n]) for i in range(0, len(s), n)])
+        return finish(V.Block([V.String(s[i:i + n]) for i in range(0, len(s), n)]))
 
     if at is not None:
         index = to_int(at)
         if text.kind in ("block", "inline"):
             items = list(text.data)
-            return V.Block([V.Block(items[:index]), V.Block(items[index:])])
+            return finish(V.Block([V.Block(items[:index]), V.Block(items[index:])]))
         s = V.to_string(text)
-        return V.Block([V.String(s[:index]), V.String(s[index:])])
+        return finish(V.Block([V.String(s[:index]), V.String(s[index:])]))
 
     s = V.to_string(text)
 
     if by is not None:
         if isinstance(by, V.Regex):
-            return V.Block([V.String(x) for x in by.compiled.split(s)])
+            return finish(_split_keep(V.String(x) for x in by.compiled.split(s)))
         if by.kind in ("block", "inline"):
-            # split on any of the given separators (longest match first)
-            seps = sorted((V.to_string(sep) for sep in by.data), key=len, reverse=True)
+            seps = [V.to_string(sep) for sep in by.data]
             seps = [x for x in seps if x]
             if not seps:
-                return V.Block([V.String(s)])
-            pattern = "|".join(_re.escape(x) for x in seps)
-            parts = _re.split(pattern, s)
-            return V.Block([V.String(x) for x in parts if x != ""])
+                return finish(V.Block([V.String(s)]))
+            return finish(V.Block([V.String(x) for x in _tokenize(s, seps)]))
         sep = V.to_string(by)
         if sep == "":
-            return V.Block([V.String(c) for c in s])
-        return V.Block([V.String(x) for x in s.split(sep)])
+            return finish(V.Block([V.String(c) for c in s]))
+        # a single separator keeps empty parts (upstream uses plain `split`)
+        return finish(V.Block([V.String(x) for x in s.split(sep)]))
 
     if regex is not None:
         pattern = regex.compiled if isinstance(regex, V.Regex) else _re.compile(V.to_string(regex))
-        return V.Block([V.String(x) for x in pattern.split(s)])
+        return finish(_split_keep(V.String(x) for x in pattern.split(s)))
     if words:
-        return V.Block([V.String(x) for x in s.split()])
+        return finish(V.Block([V.String(x) for x in s.split()]))
     if lines:
-        return V.Block([V.String(x) for x in s.splitlines()])
+        return finish(V.Block([V.String(x) for x in s.splitlines()]))
     if whitespace:
-        return V.Block([V.String(x) for x in s.split()])
+        return finish(V.Block([V.String(x) for x in s.split()]))
     if want_path:
         import os
 
-        return V.Block([V.String(part) for part in s.split(os.sep) if part])
+        return finish(V.Block([V.String(part) for part in s.split(os.sep) if part]))
     # no criteria: split into single-character strings
-    return V.Block([V.String(c) for c in s])
+    return finish(V.Block([V.String(c) for c in s]))
+
+
+def _split_keep(items):
+    """Wrap split parts into a block, preserving empty strings (upstream keeps them)."""
+    return V.Block(list(items))
+
+
+def _tokenize(text: str, seps: List[str]) -> List[str]:
+    """Upstream ``strings.tokenize``: split on the first matching separator.
+
+    Matching is tried separator by separator at every byte, and empty tokens
+    are dropped -- exactly like the Nim iterator.
+    """
+    out = []
+    i = 0
+    last = 0
+    n = len(text)
+    while i < n:
+        for sep in seps:
+            if text.startswith(sep, i):
+                if i > last:
+                    out.append(text[last:i])
+                last = i + len(sep)
+                i += len(sep) - 1
+                break
+        i += 1
+    if i > last:
+        out.append(text[last:i])
+    return out

@@ -67,8 +67,8 @@ def _median(ev, args):
     if n % 2:
         value = values[n // 2]
         return V.Integer(int(value)) if value == int(value) else V.Floating(value)
-    value = (values[n // 2 - 1] + values[n // 2]) / 2
-    return V.Integer(int(value)) if value == int(value) else V.Floating(value)
+    # upstream divides with `//`, i.e. always yields a Floating value
+    return V.Floating((values[n // 2 - 1] + values[n // 2]) / 2)
 
 # attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .sample
 @pymeta(args={"collection": [":block"]}, returns=":floating",

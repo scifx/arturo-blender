@@ -12,7 +12,8 @@ from ..py import pymeta
 import math
 import re as _re
 from fractions import Fraction
-from typing import Dict, List
+import itertools
+from typing import Any, Dict, List
 
 from .. import values as V
 from .. import reflection as R
@@ -92,44 +93,102 @@ def _to(ev, args):
         attrs={})
 @builtin("define", arity=2)
 def _define(ev, args):
-    """`define :person [name surname]` - register a user type (prototype)."""
+    """`define :person [name surname]` - register a user type (prototype).
+
+    ``define :fish is :animal [...]`` reaches us with a *Type* prototype: the
+    ``is`` builtin has already merged the parent's fields/methods/defaults
+    into a temporary spec and handed it over (upstream does the same with a
+    throw-away ``tid``).
+
+    A block with no labels is the "list of field names" sugar: upstream turns
+    it into a ``generatedConstructor`` (``this\\name: name`` for each), which
+    is why ``define :person [name surname]`` can be built with
+    ``to :person ["John" "Doe"]``.
+    """
     target, prototype = args
     name = target.data if isinstance(target, V.Type) else V.to_string(target)
-    fields: List[str] = []
-    methods: Dict[str, V.Value] = {}
-    defaults: Dict[str, V.Value] = {}
 
-    if isinstance(prototype, V.Block):
-        if not any(isinstance(item, V.Label) for item in prototype.data):
-            # ``define :person [name surname]`` sugar: a block with no
-            # labels is a list of fields (upstream generates an implicit
-            # constructor; pyart's positional init covers the same)
-            fields = [item.data for item in prototype.data
-                      if isinstance(item, (V.Word, V.Literal, V.Type))]
-        else:
-            # otherwise the block is *evaluated* as a dictionary (upstream's
-            # execDictionary): values are arbitrary expressions - e.g.
-            # ``compare: sortable 'age`` - not just method definitions
-            from .collections import _dictionary
-
-            defs = _dictionary(ev, [prototype]).data
-            for key, value in defs.items():
-                if isinstance(value, V.Function):
-                    methods[key] = value
-                else:
-                    fields.append(key)
-                    defaults[key] = value
-    elif isinstance(prototype, V.Dictionary):
-        for key, value in prototype.data.items():
+    derived: Dict[str, Any] = {}
+    if isinstance(prototype, V.Type):
+        # an `is` result: adopt its merged spec, drop the temporary entry
+        derived = dict(ev.ctx.library.lookup_type(str(prototype.data)) or {})
+        ev.ctx.library.forget_type(str(prototype.data))
+        spec: Dict[str, Any] = dict(derived)
+        spec.pop("name", None)
+        child_block = derived.get("_block", V.Block([]))
+        spec["prototype"] = child_block
+    else:
+        extra, bare_fields = _child_definitions(ev, prototype)
+        fields: List[str] = list(bare_fields)
+        methods: Dict[str, V.Value] = {}
+        defaults: Dict[str, V.Value] = {}
+        for key, value in extra.items():
             if isinstance(value, V.Function):
                 methods[key] = value
             else:
-                fields.append(key)
+                if key not in fields:
+                    fields.append(key)
                 defaults[key] = value
-    ev.ctx.library.register_type(name, {"fields": fields, "methods": methods,
-                                        "defaults": defaults,
-                                        "prototype": prototype})
+        spec = {"fields": fields, "methods": methods, "defaults": defaults,
+                "prototype": prototype, "inherits": None}
+
+    # no explicit constructor?  `define :person [name surname]` builds one
+    # from the field list (upstream's generatedConstructor)
+    if "init" not in spec["methods"] and spec["fields"]:
+        spec["methods"]["init"] = _generated_constructor(ev, spec["fields"])
+
+    spec["name"] = name
+    ev.ctx.library.register_type(name, spec)
     return V.Type(name)
+
+
+def _derived_spec(ev, parent_name: str, child_block: V.Value,
+                  extra: Dict[str, V.Value] | None = None) -> Dict[str, Any]:
+    """Merge a parent prototype with a child prototype (upstream's ``is``).
+
+    Keeps the parent's fields/methods/defaults, remembers the parent as
+    ``inherits`` and keeps ``_super`` = the parent methods unbound from
+    ``this``; the child's own definitions override what they redefine.
+    """
+    parent = ev.ctx.library.lookup_type(str(parent_name))
+    if parent is None:
+        fail(f"cannot use undefined type as parent: :{parent_name}", "Type Error")
+
+    fields: List[str] = list(parent.get("fields") or [])
+    methods: Dict[str, V.Value] = dict(parent.get("methods") or {})
+    defaults: Dict[str, V.Value] = dict(parent.get("defaults") or {})
+    super_methods: Dict[str, V.Value] = dict(parent.get("_super") or {})
+    super_methods.update(parent.get("methods") or {})
+    # a constructor's parameters ARE the fields (upstream's getFieldTable)
+    init = methods.get("init")
+    for param in getattr(init, "params", None) or []:
+        pname = V.to_string(param)
+        if pname and pname != "this" and pname not in fields:
+            fields.append(pname)
+
+    for key, value in (extra or {}).items():
+        if isinstance(value, V.Function):
+            methods[key] = value
+        else:
+            if key not in fields:
+                fields.append(key)
+            defaults[key] = value
+
+    return {"fields": fields, "methods": methods, "defaults": defaults,
+            "prototype": child_block, "inherits": parent_name,
+            "_super": super_methods, "_block": child_block}
+
+
+def _child_definitions(ev, prototype):
+    """The child prototype of an `is`/`define` call as a plain dict."""
+    if isinstance(prototype, V.Block):
+        if not any(isinstance(item, V.Label) for item in prototype.data):
+            return {}, [V.to_string(i) for i in prototype.data]
+        from .collections import _dictionary
+
+        return dict(_dictionary(ev, [prototype]).data), []
+    return dict(prototype.data), []
+
 
 @pymeta(args={"type": [":type"], "prototype": [":dictionary", ":block"]}, returns=":type",
         doc="get derivative type with given prototype",
@@ -139,12 +198,42 @@ def _define(ev, args):
         attrs={})
 @impl("is")
 def _is_derivative(ev, args):
+    """Port of upstream's ``is`` (Types.nim): get a derivative prototype.
+
+    Upstream files the merged prototype under a throw-away type id
+    (``:animal_<oid>``) and pushes it as the return value, which ``define``
+    then registers under the child's real name. pyart does the same: the
+    merged spec goes into the type table under a temporary name and the
+    returned Type carries that name.
+    """
     target, prototype = args
-    name = target.data if isinstance(target, V.Type) else V.to_string(target)
-    fields = prototype.data if isinstance(prototype, V.Block) else list(prototype.data.keys())
-    ev.ctx.library.register_type(name, {"fields": [V.to_string(f) for f in fields],
-                                        "prototype": prototype})
-    return V.Type(name)
+    parent_name = target.data if isinstance(target, V.Type) else V.to_string(target)
+
+    extra, bare_fields = _child_definitions(ev, prototype)
+    spec = _derived_spec(ev, str(parent_name), prototype, extra)
+    for fname in bare_fields:
+        if fname not in spec["fields"]:
+            spec["fields"].append(fname)
+
+    tmp = f"_derived_{next(_DERIVED_IDS)}"
+    spec["name"] = tmp
+    ev.ctx.library.register_type(tmp, spec)
+    return V.Type(tmp)
+
+
+_DERIVED_IDS = itertools.count()
+
+
+def _generated_constructor(ev, fields: List[str]):
+    """Upstream's ``generatedConstructor`` as a real method: assign every
+    argument to the member of the same name."""
+    from .. import parser as P
+    from .core import make_function
+
+    params = V.Block([V.Word(f) for f in fields])
+    body = P.parse("\n".join(f"this\\{f}: {f}" for f in fields) or "discard")
+    return make_function(ev, params, body, name="init", method=True)
+
 
 _PREDICATE_META = {
     'attribute?': {
@@ -368,11 +457,29 @@ _PREDICATES = {
     "label?": ("label",), "pathLabel?": ("pathlabel",),
     "symbolLiteral?": ("symbolliteral",), "pathLiteral?": ("pathliteral",),
     "attributeLabel?": ("attributelabel",),
+    "store?": ("store",),
+    "bytecode?": ("bytecode",),
 }
+
+_PREDICATE_META.setdefault("bytecode?", {
+    "doc": "checks if given value is of type :bytecode",
+    "example": ["code: [print 1 + 2]\nbcode: to :bytecode code\n\n"
+                "print bytecode? bcode      ; true\nprint bytecode? code       ; false"],
+})
 
 _I64_MAX = 2**63 - 1
 
 _I64_MIN = -2**63
+
+@pymeta(args={"value": [":any"]}, returns=":logical",
+        doc="checks if given value is of type :errorKind",
+        example=[
+            "errorKind? to :errorKind \"Some error kind\"\n; => true\nerrorKind? genericError\n; => true",
+        ],
+        attrs={})
+@impl("errorKind?")
+def _error_kind_q(ev, args):
+    return V.Logical(args[0].kind == "errorkind")
 
 @pymeta(args={"value": [":any"]}, returns=":logical",
         doc="checks if given value is of type :integer",

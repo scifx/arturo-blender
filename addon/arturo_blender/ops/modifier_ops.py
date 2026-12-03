@@ -106,11 +106,53 @@ def modifier_solidify(objects, thickness, name=None):  # noqa: A002
 
 @op("modifier.bevel", args=(A("objects", "objects", "一个或一批物体"), A("width", "number", "倒角宽度"),
                             A("segments", "int", "段数，越大越圆")),
-    opts=(O("name", "string", None, "修改器名称"),),
-    returns="dict", doc="倒角：把硬边磨圆",
-    examples=("倒角 柱子 0.02 3",))
-def modifier_bevel(objects, width, segments, name=None):  # noqa: A002
-    return _add(objects, "bevel", {"width": float(width), "segments": int(segments)}, name)
+    opts=(O("name", "string", None, "修改器名称"),
+          O("edges", "any", None,
+            "只倒这些边（边编号或编号表）。不给就按 angle 或整个物体"),
+          O("angle", "number", None,
+            "只倒夹角大于这个度数的边，平缓的接缝留着不动")),
+    returns="dict", doc="倒角：把硬边磨圆。可以只倒指定的边，或只倒够尖的边",
+    examples=("倒角 柱子 0.02 3",
+              "倒角.边表: [0 1 2] 柱子 0.05 4",
+              "倒角.角度: 45 柱子 0.02 3"))
+def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
+                   edges=None, angle=None):
+    import math
+
+    settings = {"width": float(width), "segments": int(segments)}
+    if edges is not None:
+        # 「只倒这几条边」在 Blender 里没有直接入口，官方路子是给边刷
+        # 权重、再让修改器只认有权重的边。4.x 之后权重从 edge.bevel_weight
+        # 搬进了名叫 bevel_weight_edge 的属性层，5.3 上只有这一条路。
+        settings["limit_method"] = "WEIGHT"
+    elif angle is not None:
+        settings["limit_method"] = "ANGLE"
+        settings["angle_limit"] = math.radians(float(angle))  # Blender 存弧度
+    else:
+        settings["limit_method"] = "NONE"
+
+    if edges is not None:
+        for ob in _bl.resolve_objects(objects):
+            _paint_bevel_weight(ob, edges)
+    return _add(objects, "bevel", settings, name)
+
+
+def _paint_bevel_weight(ob, edges) -> None:
+    me = getattr(ob, "data", None)
+    if me is None or not hasattr(me, "edges"):
+        raise OpError("bad_type", op="modifier.bevel", param="objects",
+                      expect="网格物体", got=getattr(ob, "name", "?"))
+    idx, _single = _bl.indices(edges, len(me.edges))
+    attrs = me.attributes
+    layer = attrs.get("bevel_weight_edge")
+    if layer is None:
+        layer = attrs.new("bevel_weight_edge", "FLOAT", "EDGE")
+    # 先清零再刷：否则上一次倒角留下的权重会跟这次叠在一起，
+    # 用户以为只倒了 3 条边，结果上回那 10 条也跟着倒。
+    for d in layer.data:
+        d.value = 0.0
+    for i in idx:
+        layer.data[i].value = 1.0
 
 
 @op("modifier.array", args=(A("objects", "objects", "一个或一批物体"), A("count", "int", "总共几个"),
@@ -152,7 +194,8 @@ def modifier_set(object, name, settings):  # noqa: A002
     returns="block", doc="列出物体上的全部修改器")
 def modifier_list(object):  # noqa: A002
     ob = _bl.resolve_object(object)
-    return [_info(m) for m in ob.modifiers]
+    # 行里带物体名，列完还能接着改：`列出修改器 柱子 | 倒角 0.01 2`
+    return [dict(_info(m), object=ob.name) for m in ob.modifiers]
 
 
 @op("modifier.remove",
@@ -186,7 +229,8 @@ def modifier_apply(object, name):  # noqa: A002
 @op("modifier.move",
     args=(A("object", "object", "物体"), A("name", "string", "修改器名称"),
           A("index", "int", "目标位置（从 0 开始）")),
-    opts=(), returns="dict", doc="调整修改器在栈中的顺序")
+    opts=(), returns="dict", doc="调整修改器在栈中的顺序",
+    examples=('移动修改器 柱子 "Bevel" 0',))
 def modifier_move(object, name, index):  # noqa: A002
     b = _bl.bpy()
     ob = _bl.resolve_object(object)
@@ -198,7 +242,8 @@ def modifier_move(object, name, index):  # noqa: A002
             b.ops.object.modifier_move_to_index(modifier=name, index=int(index))
     except Exception as exc:  # noqa: BLE001
         raise OpError("blender_error", detail=f"modifier_move: {exc}") from exc
-    return {"object": ob.name, "name": name, "index": int(index)}
+    # 交出物体；新的栈顺序在 obj_info 的「修改器表」里看得到
+    return _bl.obj_info(ob)
 
 
 _BOOL_MODES = {"差集": "DIFFERENCE", "difference": "DIFFERENCE", "减": "DIFFERENCE",
@@ -215,7 +260,7 @@ _BOOL_MODES = {"差集": "DIFFERENCE", "difference": "DIFFERENCE", "减": "DIFFE
           O("hide", "bool", False, "顺手把切割物体藏起来")),
     returns="any",
     doc="布尔运算。省掉「加修改器 x \"boolean\" #[...]」那个字典",
-    examples=('布尔 墙 窗洞', '找物体 "墙*" | 布尔 窗洞 .方式: "交集" .隐藏'))
+    examples=('布尔 墙 窗洞', '找物体 "墙*" | 布尔 .方式: "交集" .隐藏切割物体 窗洞'))
 def modifier_boolean(objects, cutter, mode=None, solver=None,
                      apply=False, hide=False):  # noqa: A002
     obs = _bl.resolve_objects(objects)

@@ -8,7 +8,7 @@ import datetime
 from .. import values as V
 from ..py import pymeta, pyword
 from ..nimtime import as_datetime
-from . import attr, builtin, fail, impl, to_int
+from . import attr, builtin, fail, impl, inplace, to_int
 
 
 def _date_of(value) -> datetime.datetime:
@@ -104,6 +104,16 @@ def _shift(ev, when: datetime.datetime, sign: int) -> V.Date:
     return V.Date(when + datetime.timedelta(days=sign))
 
 
+def _shifted(ev, arg, sign: int):
+    """``after``/``before``: shift in place for literals (Dates.nim)."""
+    target, setter = inplace(ev, arg)
+    shifted = _shift(ev, _date_of(target), sign)
+    if setter is not None:
+        setter(shifted)
+        return V.VOID
+    return shifted
+
+
 # attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .nanoseconds .milliseconds
 @pymeta(args={"date": [":literal", ":pathliteral", ":date"]}, returns=":date",
         doc="get date before given one using interval",
@@ -113,7 +123,7 @@ def _shift(ev, when: datetime.datetime, sign: int) -> V.Date:
         attrs={"years": {"types": [":integer"], "description": "subtract given number of years"}, "months": {"types": [":integer"], "description": "subtract given number of months"}, "weeks": {"types": [":integer"], "description": "subtract given number of weeks"}, "days": {"types": [":integer"], "description": "subtract given number of days"}, "hours": {"types": [":integer"], "description": "subtract given number of hours"}, "minutes": {"types": [":integer"], "description": "subtract given number of minutes"}, "seconds": {"types": [":integer"], "description": "subtract given number of seconds"}})
 @builtin("before", arity=1)
 def _before(ev, args):
-    return _shift(ev, _date_of(args[0]), -1)
+    return _shifted(ev, args[0], -1)
 
 
 # attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .nanoseconds .milliseconds
@@ -125,7 +135,7 @@ def _before(ev, args):
         attrs={"years": {"types": [":integer"], "description": "add given number of years"}, "months": {"types": [":integer"], "description": "add given number of months"}, "weeks": {"types": [":integer"], "description": "add given number of weeks"}, "days": {"types": [":integer"], "description": "add given number of days"}, "hours": {"types": [":integer"], "description": "add given number of hours"}, "minutes": {"types": [":integer"], "description": "add given number of minutes"}, "seconds": {"types": [":integer"], "description": "add given number of seconds"}})
 @builtin("after", arity=1)
 def _after(ev, args):
-    return _shift(ev, _date_of(args[0]), 1)
+    return _shifted(ev, args[0], 1)
 
 
 # ---------------------------------------------------------------------------

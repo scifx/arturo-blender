@@ -60,12 +60,15 @@ class IDCollection:
 
 
 class _El:
-    __slots__ = ("co", "select", "index")
+    # 真机的顶点是有 normal 的（只读，由 Blender 算）。替身少这个字段的话，
+    # 凡是读顶点法线的代码在离线关会炸，而真机好好的 —— 假红灯。
+    __slots__ = ("co", "select", "index", "normal")
 
     def __init__(self, co, index=0):
         self.co = list(co)
         self.select = False
         self.index = index
+        self.normal = (0.0, 0.0, 1.0)
 
 
 class _Edge:
@@ -88,6 +91,38 @@ class _Poly:
         self.index = index
 
 
+class _AttrDatum:
+    __slots__ = ("value",)
+
+    def __init__(self, value=0.0):
+        self.value = value
+
+
+class _Attribute:
+    def __init__(self, name, type, domain, count):  # noqa: A002
+        self.name, self.data_type, self.domain = name, type, domain
+        self.data = [_AttrDatum() for _ in range(count)]
+
+
+class _Attributes(dict):
+    """真机 5.3 的 mesh.attributes：按名字存一层层属性数据。
+
+    倒角要「只倒某几条边」就得往 bevel_weight_edge 这一层里刷权重，
+    替身没有这一层的话，局部倒角在离线关根本走不到。
+    """
+
+    _owner = None
+
+    def get(self, name, default=None):
+        return dict.get(self, name, default)
+
+    def new(self, name, type, domain):  # noqa: A002
+        n = len(self._owner.edges) if domain == "EDGE" else len(self._owner.vertices)
+        at = _Attribute(name, type, domain, n)
+        self[name] = at
+        return at
+
+
 class Mesh:
     def __init__(self, name):
         self.name = name
@@ -96,6 +131,12 @@ class Mesh:
         self.polygons: list[_Poly] = []
         self.materials: list = []
         self.users = 0
+        self.attributes = _Attributes()
+        self.attributes._owner = self
+
+    def normals_split_custom_set_from_vertices(self, normals):
+        for v, n in zip(self.vertices, normals):
+            v.normal = tuple(n)
 
     def from_pydata(self, verts, edges, faces):
         self.vertices = [_El(v, i) for i, v in enumerate(verts)]
@@ -138,7 +179,10 @@ DEFAULT_MOD_PROPS = {
     "SOLIDIFY": {"thickness": 0.01, "offset": -1.0},
     "ARRAY": {"count": 2, "relative_offset_displace": [1.0, 0.0, 0.0]},
     "MIRROR": {"use_axis": [True, False, False], "use_clip": False},
-    "BEVEL": {"width": 0.1, "segments": 1},
+    # 字段照真机 5.3 抄。替身比真货少字段 = 真机能跑的脚本在这里假红，
+    # 替身比真货宽松 = 真机会炸的脚本在这里假绿。两头都得贴着真机。
+    "BEVEL": {"width": 0.1, "segments": 1, "limit_method": "ANGLE",
+              "angle_limit": 0.523599, "affect": "EDGES"},
     "DECIMATE": {"ratio": 1.0},
     "WELD": {"merge_threshold": 0.001},
     "SCREW": {"angle": 6.283185, "steps": 16},
@@ -279,6 +323,17 @@ class _FakeMatrix:
                 xyz[i] += float(cur.location[i])
             cur = getattr(cur, "parent", None)
         self.translation = xyz
+        self._euler = list(getattr(ob, "rotation_euler", (0.0, 0.0, 0.0)))
+
+    def to_quaternion(self):
+        """只给出「方向」，不含缩放 —— 真机上 to_quaternion() 就是这个语义。
+
+        「沿自身坐标轴平移」靠它换算方向。替身要是把它做成单位四元数，
+        局部坐标系在离线关就永远等于世界坐标系，测了等于没测。
+        """
+        from mathutils import Quaternion
+
+        return Quaternion(self._euler)
 
 
 class Object:
@@ -507,6 +562,9 @@ class _Render:
         self.resolution_y = 1080
         self.resolution_percentage = 100
         self.fps = 24
+        # 真 Blender 有这一项：23.976fps 存成 fps=24 / fps_base=1.001。
+        # 替身缺了它，就测不出「忘记除 fps_base」这类错。
+        self.fps_base = 1.0
         self.filepath = os.path.join(os.path.expanduser("~"), "render")
         self.image_settings = _ImageSettings()
         self.film_transparent = False
@@ -591,6 +649,15 @@ class _ViewLayerObjects:
 
 class _ViewLayer:
     objects = _ViewLayerObjects()
+
+    @staticmethod
+    def update():
+        """真机上这句是「把依赖图算一遍，刷新 matrix_world」。
+
+        替身的 matrix_world 每次访问都现算，本来就不会过期，所以这里
+        什么也不用做 —— 但必须**存在**，否则真机上正确的代码在离线关会炸。
+        """
+        return None
 
 
 class _Context:
@@ -753,6 +820,41 @@ class _RigidBodyOps:
 class _ObjectOps:
     @staticmethod
     def modifier_apply(modifier=""):
+        return {"FINISHED"}
+
+    @staticmethod
+    def select_all(action="SELECT"):
+        for ob in data.objects:
+            if action == "DESELECT":
+                ob.select_set(False)
+            elif action == "SELECT":
+                ob.select_set(True)
+            elif action == "INVERT":
+                ob.select_set(not ob.select_get())
+        return {"FINISHED"}
+
+    @staticmethod
+    def origin_set(type="ORIGIN_GEOMETRY", center="MEDIAN"):  # noqa: A002
+        """把原点挪到几何中心：原点加上网格重心，顶点再减掉同样的量。
+
+        替身要算对这一步，否则「挪原点」在离线关看不出任何变化，
+        等于这个词没被测到。
+        """
+        for ob in data.objects:
+            if not ob.select_get():
+                continue
+            me = getattr(ob, "data", None)
+            if me is None or not getattr(me, "vertices", None):
+                continue
+            if type == "ORIGIN_CURSOR":
+                cur = context.scene.cursor.location
+                d = [cur[i] - ob.location[i] for i in range(3)]
+            else:
+                n = len(me.vertices)
+                d = [sum(v.co[i] for v in me.vertices) / n for i in range(3)]
+            for v in me.vertices:
+                v.co = [v.co[i] - d[i] for i in range(3)]
+            ob.location = [ob.location[i] + d[i] for i in range(3)]
         return {"FINISHED"}
 
     @staticmethod

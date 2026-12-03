@@ -324,8 +324,11 @@ def _codify_value(v, result, pretty, unwrap, child_level, multiline,
                     result += " "
                 result += key_str + ": "
 
+            # the last key/value pair of an unwrapped dictionary is also the
+            # last item overall: it must not emit a trailing newline
+            # (upstream passes `unwrap and idx==keys.len` as `isLast`)
             result += codify(value, pretty, False, child_level,
-                             unwrap and idx == len(keys) - 1,
+                             (not unwrap) or idx == len(keys) - 1,
                              is_key_val=True, safe_strings=safe_strings,
                              library=library)
 

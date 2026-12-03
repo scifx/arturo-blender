@@ -29,6 +29,9 @@
   },
   "paramWords": {
     "object": "objeto",
+    "objects": "objetos",
+    "sections": "seções",
+    "caps": "tampas",
     "name": "nome",
     "location": "posição",
     "size": "tamanho",
@@ -43,6 +46,7 @@
   },
   "paramDocs": {
     "object": "nome do objeto",
+    "objects": "um ou vários objetos",
     "location": "onde colocar [x y z]",
     "size": "tamanho",
     "radius": "raio",
@@ -50,7 +54,9 @@
     "color": "cor: \"#C0392B\" ou [r g b]",
     "offset": "distância",
     "levels": "nível de subdivisão",
-    "direction": "para onde aponta, ex. [0 0 1]"
+    "direction": "para onde aponta, ex. [0 0 1]",
+    "sections": "anéis ordenados de pontos [x y z]",
+    "caps": "fechar as duas pontas (padrão: sim)"
   },
   "ops": {
     "mesh.cube": {
@@ -82,9 +88,32 @@
       "word": "selecionarVoltadas",
       "doc": "Seleciona faces viradas para uma direção"
     },
+    "mesh.loopCut": {
+      "word": "cortarAnel",
+      "doc": "Insere um anel de arestas pela topologia de quadriláteros"
+    },
+    "mesh.loft": {
+      "word": "criarPorSeções",
+      "doc": "Conecta anéis de seção ordenados em uma malha",
+      "example": [
+        "criarPorSeções [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]][[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]"
+      ]
+    },
+    "mesh.join": {
+      "word": "unirMalhas",
+      "doc": "Une vários objetos numa só malha"
+    },
+    "mesh.separate": {
+      "word": "separarPartes",
+      "doc": "Separa partes desconectadas em objetos"
+    },
+    "mesh.toLevel": {
+      "word": "converterNivel",
+      "doc": "Converte a seleção entre vértice/aresta/face/elemento/objeto"
+    },
     "material.paint": {
       "word": "pintar",
-      "doc": "Cria um material e aplica no objeto",
+      "doc": "Cria um material e aplica a um ou vários objetos",
       "example": [
         "pintar coluna \"#C0392B\""
       ]

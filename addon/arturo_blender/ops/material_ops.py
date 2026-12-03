@@ -122,17 +122,22 @@ def _assign(ob, mat, faces=None, selected=False):
 
 
 @op("material.paint",
-    args=(A("object", "object", "物体"), A("color", "color", '颜色："#C0392B" 或 [r g b]')),
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("color", "color", '颜色："#C0392B" 或 [r g b]')),
     opts=(O("name", "string", None, "材质名字，省略就按颜色自动起"),
           O("roughness", "number", None, "粗糙度 0-1"),
           O("metallic", "number", None, "金属度 0-1"),
           O("selected", "bool", False, "只涂当前选中的面")),
-    returns="dict", doc="上色：建材质 + 涂到物体上，一步到位",
+    returns="any", doc="给一个或一批物体上色：建材质并涂上，一步到位",
     examples=('上色 柱子 "#C0392B"',
-              '上色.粗糙度:0.2.选中面 柱子 [0.95 0.78 0.26]'))
-def material_paint(object, color, name=None, roughness=None, metallic=None,  # noqa: A002
+              '上色.粗糙度:0.2.选中面 柱子 [0.95 0.78 0.26]',
+              '找物体 "翼_*" | 上色.粗糙度:0.2 "#C0392B"'))
+def material_paint(objects, color, name=None, roughness=None, metallic=None,
                    selected=False):
-    ob = _bl.resolve_object(object)
+    # 允许「有意为空」的数组透传；但数组里写错了物体名仍要报错。
+    if isinstance(objects, (list, tuple)) and not objects:
+        return _bl.shaped(objects, [])
+    obs = _bl.resolve_objects(objects)
     if not name:
         rgb = color if isinstance(color, (list, tuple)) else (0.8, 0.8, 0.8, 1.0)
         name = "色-" + "".join(f"{int(round(float(c) * 255)):02X}" for c in rgb[:3])
@@ -142,8 +147,11 @@ def material_paint(object, color, name=None, roughness=None, metallic=None,  # n
     if metallic is not None:
         props["metallic"] = metallic
     mat = _create_or_reuse(name, props)
-    _assign(ob, mat, selected=selected)
-    return dict(_bl.obj_info(ob), material=mat.name)
+    out = []
+    for ob in obs:
+        _assign(ob, mat, selected=selected)
+        out.append(dict(_bl.obj_info(ob), material=mat.name))
+    return _bl.shaped(objects, out)
 
 
 @op("material.create", args=(A("name", "string", "材质名称"),

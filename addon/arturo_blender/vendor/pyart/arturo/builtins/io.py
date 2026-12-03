@@ -29,7 +29,7 @@ from .core import _eval_collect
         example=[
             "print \"Hello world!\"          ; Hello world!",
             "print.lines [1 2 3]\n; 1\n; 2\n; 3",
-            "print.lines map.iterator 1..3 'x -> x+1\n; 2\n; 3\n; 4",
+            "print.lines map 1..3 'x -> x+1\n; 2\n; 3\n; 4",
         ],
         attrs={"lines": {"types": [":logical"], "description": "print each value in block in a new line"}})
 @impl("print")

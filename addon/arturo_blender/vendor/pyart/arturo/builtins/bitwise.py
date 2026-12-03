@@ -31,7 +31,8 @@ from . import (VOID, attr, attr_true, builtin, collection_size, compare,
         attrs={})
 @impl("and")
 def _and(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: x & y, lambda x, y: x and y)
+    return _bitwise_binary(ev, args, lambda x, y: x & y,
+                           lambda x, y: x and y, lambda x, y: x & y)
 
 @pymeta(args={"valueA": [":integer", ":literal", ":pathliteral", ":binary"], "valueB": [":integer", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary OR for the given values",
@@ -42,7 +43,8 @@ def _and(ev, args):
         attrs={})
 @impl("or")
 def _or(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: x | y, lambda x, y: x or y)
+    return _bitwise_binary(ev, args, lambda x, y: x | y,
+                           lambda x, y: x or y, lambda x, y: x | y)
 
 @pymeta(args={"value": [":integer", ":literal", ":pathliteral", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary complement of the given value",
@@ -53,10 +55,23 @@ def _or(ev, args):
         attrs={})
 @impl("not")
 def _not(ev, args):
-    value = args[0]
+    raw = args[0]
+    setter = None
+    if isinstance(raw, (V.Literal, V.PathLiteral)):
+        value, setter = inplace(ev, raw)
+    else:
+        value = raw
     if value.kind == "integer":
-        return V.Integer(~value.data)
-    return V.Logical(not V.is_true(value))
+        result = V.Integer(~value.data)
+    elif value.kind == "binary":
+        # upstream: `not` of a :binary complements every byte
+        result = V.Binary(bytes((~b) & 0xFF for b in value.data))
+    else:
+        result = V.Logical(not V.is_true(value))
+    if setter is not None:
+        setter(result)
+        return V.NOTHING
+    return result
 
 @pymeta(args={"valueA": [":integer", ":literal", ":pathliteral", ":binary"], "valueB": [":integer", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary XOR for the given values",
@@ -67,7 +82,8 @@ def _not(ev, args):
         attrs={})
 @impl("xor")
 def _xor(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: x ^ y, lambda x, y: x != y)
+    return _bitwise_binary(ev, args, lambda x, y: x ^ y,
+                           lambda x, y: x != y, lambda x, y: x ^ y)
 
 @pymeta(args={"valueA": [":integer", ":literal", ":pathliteral", ":binary"], "valueB": [":integer", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary NAND for the given values",
@@ -78,7 +94,9 @@ def _xor(ev, args):
         attrs={})
 @impl("nand")
 def _nand(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: ~(x & y), lambda x, y: not (x and y))
+    return _bitwise_binary(ev, args, lambda x, y: ~(x & y),
+                           lambda x, y: not (x and y),
+                           lambda x, y: (~(x & y)) & 0xFF)
 
 @pymeta(args={"valueA": [":integer", ":literal", ":pathliteral", ":binary"], "valueB": [":integer", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary NOR for the given values",
@@ -89,7 +107,9 @@ def _nand(ev, args):
         attrs={})
 @impl("nor")
 def _nor(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: ~(x | y), lambda x, y: not (x or y))
+    return _bitwise_binary(ev, args, lambda x, y: ~(x | y),
+                           lambda x, y: not (x or y),
+                           lambda x, y: (~(x | y)) & 0xFF)
 
 @pymeta(args={"valueA": [":integer", ":literal", ":pathliteral", ":binary"], "valueB": [":integer", ":binary"]}, returns=[":integer", ":binary", ":nothing"],
         doc="calculate the binary XNOR for the given values",
@@ -100,7 +120,9 @@ def _nor(ev, args):
         attrs={})
 @impl("xnor")
 def _xnor(ev, args):
-    return _bitwise_binary(ev, args, lambda x, y: ~(x ^ y), lambda x, y: x == y)
+    return _bitwise_binary(ev, args, lambda x, y: ~(x ^ y),
+                           lambda x, y: x == y,
+                           lambda x, y: (~(x ^ y)) & 0xFF)
 
 # attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .safe
 @pymeta(args={"value": [":integer", ":literal", ":pathliteral"], "bits": [":integer"]}, returns=[":integer", ":nothing"],
@@ -134,8 +156,42 @@ def _shr(ev, args):
     return result
 
 
-def _bitwise_binary(ev, args, fn_int, fn_bool):
-    a, b = args
+def _binary_bytes(v: V.Value):
+    """``numberToBinary`` for the operands of a binary bitwise operation."""
+    if v.kind == "binary":
+        return bytes(v.data)
+    if v.kind == "integer":
+        from .core import int_to_binary
+
+        return int_to_binary(v.data)
+    return None
+
+
+def _byte_wise(a, b, fn):
+    """Byte-wise bitwise operation, truncated to the shorter operand."""
+    n = min(len(a), len(b))
+    return bytes(fn(x, y) for x, y in zip(a[:n], b[:n]))
+
+
+def _bitwise_binary(ev, args, fn_int, fn_bool, fn_bytes=None):
+    raw, b = args
+    setter = None
+    if isinstance(raw, (V.Literal, V.PathLiteral)):
+        # in-place form: the result is stored back and nothing is pushed
+        # (upstream `ensureInPlace()` + `inPlaceDo`)
+        a, setter = inplace(ev, raw)
+    else:
+        a = raw
     if a.kind == "integer" and b.kind == "integer":
-        return V.Integer(fn_int(a.data, b.data))
-    return V.Logical(fn_bool(V.is_true(a), V.is_true(b)))
+        result = V.Integer(fn_int(a.data, b.data))
+    elif fn_bytes is not None and (a.kind == "binary" or b.kind == "binary"):
+        # upstream operators.nim: `&&` / `||` / `^^` also work on :binary
+        # values, byte by byte, against a binary or integer operand
+        x, y = _binary_bytes(a), _binary_bytes(b)
+        result = V.Binary(_byte_wise(x, y, fn_bytes))
+    else:
+        result = V.Logical(fn_bool(V.is_true(a), V.is_true(b)))
+    if setter is not None:
+        setter(result)
+        return V.NOTHING
+    return result

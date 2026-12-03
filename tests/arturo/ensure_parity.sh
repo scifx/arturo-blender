@@ -4,24 +4,26 @@
 # 为什么要有这一关：示例 09-12 把物理结论压在 `ensure` 上。
 # 一个会静默放行的断言，比没有断言更糟 —— 它会给出假绿灯。
 #
-# 实测结论（2026-12-02，原生 0.10.1-dev+43 对 pyart）：
+# 实测结论（2026-12-03，原生 0.10.1-dev+43 对 pyart master 0831545）：
 #
-#   写法                      原生        pyart
-#   ensure -> true            通过        通过      ← 契约
-#   ensure -> false           失败        失败      ← 契约
-#   ensure -> null            **通过**    失败      ← 分叉
-#   ensure -> 0               **通过**    失败      ← 分叉
-#   ensure -> ""              **通过**    失败      ← 分叉
-#   ensure -> <返回nothing>   **挂死**    **通过**  ← 两边都危险
+#   写法                      原生      pyart     说明
+#   ensure -> true            通过      通过
+#   ensure -> false           失败      失败      只有显式 false 才算失败
+#   ensure -> null            通过      通过      ← 注意：放行
+#   ensure -> 0               通过      通过      ← 注意：放行
+#   ensure -> ""              通过      通过      ← 注意：放行
+#   ensure -> <返回nothing>   失败      失败
 #
-# 原生只认显式 false，其它一概放行；pyart 更严，但源码里
-# `if value is not V.VOID and not V.is_true(value)` 对 VOID 直接放行。
+# **两边现在完全一致**（pyart 升级到 master 之后；此前 pyart 对 null/0/""
+# 判失败、对 nothing 放行，和原生正好相反，那三条分叉已经消失）。
+#
+# 但一致不等于安全：`ensure -> null` 是**放行**的。条件表达式万一拼错名字、
+# 或者取到一个不存在的字段，结果就是 null —— 断言等于没写。
 #
 # 所以示例里一律写成 `ensure -> 条件 = true`：
-# 不管条件是 null、0、还是 nothing，和 true 一比都是 false，两边都会红。
+# null / 0 / "" / nothing 和 true 一比都是 false，一定会红。
 #
-# 另：官方属性是 `.that`（signatures.py 里也是 that），
-# 但 pyart 的实现读的是 `.message` —— 别在脚本里用 ensure 的属性。
+# 另：ensure 的属性是 `.that`（上游已对齐，早先 pyart 错读成 `.message`）。
 #
 # 用法：ARTURO_BIN=/path/to/arturo bash tests/arturo/ensure_parity.sh
 set -u
@@ -101,10 +103,14 @@ contract "守卫 null = true"  'ensure -> null = true'              1
 contract "守卫 VOID = true"  'f: $[x][ ]
 ensure -> (f 1) = true'                                           1
 
-echo "— 已知分叉（别拿来写脚本）—"
-divergence "裸 null"   'ensure -> null' 0 1
-divergence "裸 0"      'ensure -> 0'    0 1
-divergence "裸 空串"   'ensure -> ""'   0 1
+# 这三条两边都**放行** —— 正因为放行，才必须用上面的 `= true` 守卫。
+# 行为变了就报出来：它直接决定示例里的断言靠不靠谱。
+echo "— 放行用例（所以才需要 = true 守卫）—"
+contract "裸 null 放行"   'ensure -> null' 0
+contract "裸 0 放行"      'ensure -> 0'    0
+contract "裸 空串 放行"   'ensure -> ""'   0
+# 属性名：上游是 .that
+contract "ensure.that 消息" 'ensure.that: "自定义说明" -> false' 1
 
 echo "通过 $PASS 项，失败 $FAIL 项"
 [ "$FAIL" -eq 0 ]

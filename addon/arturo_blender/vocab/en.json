@@ -25,6 +25,7 @@
   "paramWords": {},
   "paramDocs": {
     "object": "object name or object dictionary",
+    "objects": "one object or a list of object names/dictionaries",
     "name": "name",
     "location": "where to put it [x y z]",
     "offset": "how far to move [x y z]",
@@ -111,7 +112,9 @@
     "y": "segments along Y",
     "smooth": "smooth shading",
     "write": "write to disk",
-    "options": "options"
+    "options": "options",
+    "sections": "ordered rings of [x y z] points",
+    "caps": "cap both ends (default true)"
   },
   "ops": {
     "sys.ping": {
@@ -140,6 +143,13 @@
     "scene.info": {
       "word": "sceneInfo",
       "doc": "Frame range, engine, resolution, object count"
+    },
+    "scene.now": {
+      "word": "timeNow",
+      "doc": "Current frame, frame rate and the time in seconds",
+      "example": [
+        "timeNow | print"
+      ]
     },
     "scene.objects": {
       "word": "listObjects",
@@ -188,6 +198,13 @@
       "word": "setRigidBody",
       "doc": "Give objects a rigid body"
     },
+    "rigidbody.enable": {
+      "word": "rigidBodyEnable",
+      "doc": "Toggle rigid body dynamics; disabled objects stay put",
+      "example": [
+        "rigidBodyEnable shards false"
+      ]
+    },
     "rigidbody.clear": {
       "word": "clearRigidBody",
       "doc": "Strip the rigid body"
@@ -207,6 +224,43 @@
     "mesh.selectLinked": {
       "word": "selectLinked",
       "doc": "Grow selection to connected islands"
+    },
+    "mesh.loopCut": {
+      "word": "loopCut",
+      "doc": "Insert an edge loop through the selected quad edge ring",
+      "example": [
+        "selectIndices.kind:\"edges\" body [12] | loopCut body"
+      ]
+    },
+    "mesh.bisect": {
+      "word": "bisect",
+      "doc": "Cut the mesh with a plane",
+      "example": [
+        "bisect rocket [0 0 1.5]"
+      ]
+    },
+    "mesh.smoothVerts": {
+      "word": "smoothVerts",
+      "doc": "Relax vertices toward neighbour average"
+    },
+    "mesh.unsubdivide": {
+      "word": "unsubdivide",
+      "doc": "Make the mesh coarser (vertex clustering)"
+    },
+    "mesh.join": {
+      "word": "joinMeshes",
+      "doc": "Join several objects into one mesh"
+    },
+    "mesh.separate": {
+      "word": "separateParts",
+      "doc": "Split disconnected parts into objects"
+    },
+    "mesh.toLevel": {
+      "word": "toLevel",
+      "doc": "Convert selection between vert/edge/face/element/object",
+      "example": [
+        "selectIndices.kind:\"verts\" panel [0] | toLevel \"edges\""
+      ]
     },
     "modifier.boolean": {
       "word": "boolean",
@@ -235,6 +289,34 @@
       "word": "moveBy",
       "doc": "Move the object relative to where it is"
     },
+    "object.origin": {
+      "word": "origin",
+      "doc": "Set object origin / pivot",
+      "example": [
+        "origin cup"
+      ]
+    },
+    "io.import": {
+      "word": "importModel",
+      "doc": "Import model files; a folder imports all",
+      "example": [
+        "importModel \"~/a.obj\""
+      ]
+    },
+    "io.export": {
+      "word": "exportModel",
+      "doc": "Export models, optionally one file each",
+      "example": [
+        "exportModel chair \"~/chair.obj\""
+      ]
+    },
+    "io.formats": {
+      "word": "modelFormats",
+      "doc": "Which formats are supported",
+      "example": [
+        "modelFormats"
+      ]
+    },
     "object.rotate": {
       "word": "rotateObject",
       "doc": "Rotate the object (degrees)",
@@ -255,7 +337,11 @@
     },
     "object.parent": {
       "word": "parentTo",
-      "doc": "Parent one object to another"
+      "doc": "Parent one or many child objects to the same parent",
+      "example": [
+        "parentTo wheel chassis",
+        "findObjects \"wheel_*\" | parentTo.keepTransform chassis"
+      ]
     },
     "object.select": {
       "word": "selectObject",
@@ -319,6 +405,13 @@
     "mesh.fromData": {
       "word": "meshFromData",
       "doc": "Build a mesh straight from vertex and face data"
+    },
+    "mesh.loft": {
+      "word": "loftMesh",
+      "doc": "Connect ordered cross-section rings into a mesh",
+      "example": [
+        "loftMesh [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]][[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]"
+      ]
     },
     "mesh.data": {
       "word": "readMesh",
@@ -442,9 +535,37 @@
     },
     "mesh.setVertex": {
       "word": "setVertex",
-      "doc": "Move one vertex",
+      "doc": "Move vertices, one or many",
       "example": [
         "setVertex panel 0 [0 0 0.25]"
+      ]
+    },
+    "mesh.setEdge": {
+      "word": "setEdge",
+      "doc": "Move edges by their midpoint",
+      "example": [
+        "setEdge panel 3 [0 0 1]"
+      ]
+    },
+    "mesh.setFace": {
+      "word": "setFace",
+      "doc": "Move faces by their center",
+      "example": [
+        "setFace panel 0 [0 0 1]"
+      ]
+    },
+    "mesh.edge": {
+      "word": "edge",
+      "doc": "Read edges: verts, center, length, normal",
+      "example": [
+        "edge panel 0"
+      ]
+    },
+    "mesh.setNormal": {
+      "word": "setNormal",
+      "doc": "Set custom vertex normals",
+      "example": [
+        "setNormal panel null [0 0 1]"
       ]
     },
     "mesh.vertex": {
@@ -519,9 +640,10 @@
     },
     "material.paint": {
       "word": "paint",
-      "doc": "Make a material and put it on the object in one step",
+      "doc": "Make a material and apply it to one or many objects",
       "example": [
-        "paint pillar \"#C0392B\""
+        "paint pillar \"#C0392B\"",
+        "findObjects \"wing_*\" | paint.roughness:0.2 \"#C0392B\""
       ]
     },
     "material.create": {

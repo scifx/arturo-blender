@@ -23,7 +23,7 @@ import time
 
 from .. import values as V
 from ..evaluator import ArturoError
-from . import VOID, attr, builtin, fail, impl, to_int, to_number
+from . import VOID, attr, attr_true, builtin, fail, impl, to_int, to_number
 
 
 @pymeta(args={"time": [":integer", ":quantity"]}, returns=":nothing",
@@ -206,7 +206,10 @@ def sys_info() -> dict:
         "codename": "Pyart",
         "built": built,
         "deps": {},
-        "binary": sys.executable,
+        # a self-contained interpreter instead of a bare `sys.executable`
+        # (upstream reports the arturo binary; this is its Python analogue, so
+        # `execute ~{|sys\binary| --no-color script.art}` runs a script)
+        "binary": f"{sys.executable} -m arturo",
         "cpu": {
             "arch": platform.machine() or "unknown",
             "endian": sys.byteorder,
@@ -268,7 +271,7 @@ def _exit(ev, args):
             "; This prints the output directly\n; And only returns the exit code.\nexecute.code.directly \"ls\"\naoc            bundle  cmd.c     galilee          jquery.js  test.art\narchitectures  cave    expr.art  generic_klist.c  shell\n=> 0",
             "; process the output line-by-line, as it arrives -\n; without waiting for the command to finish\nloop execute.stream \"ping -c 3 example.com\" 'line ->\n    print [\"<<\" line]",
             "; early-stop: the child process is terminated\n; as soon as we stop pulling from it\nprint take execute.stream \"yes hello\" 3\n; => [\"hello\" \"hello\" \"hello\"]",
-            "; streams are plain iterators, so they pipe\nexecute.stream \"cat huge.log\"\n    | select.iterator 'l -> contains? l \"ERROR\"\n    | take 20\n    | loop => print",
+            "; streams are plain iterators, so they pipe\nexecute.stream \"cat huge.log\"\n    | select 'l -> contains? l \"ERROR\"\n    | take 20\n    | loop => print",
             "; the exit code shows up once the stream is drained\ns: execute.stream \"ls /nonexistent\"\ndrain s\nprint s\\exit    ; => 2",
             "; raw fixed-size chunks instead of lines\nloop execute.stream.buffer:1024 \"cat big.bin\" 'chunk ->\n    print size chunk",
         ],
@@ -405,18 +408,36 @@ def _path(ev, args):
         "temp": V.String(tempfile.gettempdir() + os.sep),
     })
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .code .unstyled
 @pymeta(args={"message": [":string"]}, returns=":logical",
         doc="exit program with error message",
         example=[
             "panic.unstyled \"oops! that was wrong\"\n; quits with the default exit code (= 1) and\n; just outputs a simple - unformatted - message",
             "panic.code:0 \"something went terribly wrong. quitting...\"\n; quits without an error code but still\n; prints a properly formatted error with the given message",
         ],
-        attrs=[])
+        attrs={"code": {"types": [":integer"],
+                        "description": "return given exit code (default: 1)"},
+               "unstyled": {"types": [":logical"],
+                            "description": "don't use default error template"}})
 @impl("panic")
 def _panic(ev, args):
-    message = args[0]
-    raise ArturoError("Panic", V.to_string(message))
+    message = V.to_string(args[0])
+    code_attr = attr(ev, "code", None)
+    unstyled = attr_true(ev, "unstyled")
+    code = 1
+    if code_attr is not None:
+        try:
+            code = int(V.to_string(code_attr))
+        except (TypeError, ValueError):
+            code = 1
+    if unstyled:
+        # upstream echoes the raw message and quits: no error template at all
+        import sys
+
+        stream = ev.ctx.out if ev.ctx.out is not None else sys.stdout
+        stream.write(message + "\n")
+        stream.flush()
+        raise SystemExit(code)
+    raise ArturoError("Program Error", message.replace("\n", ";"))
 
 @pymeta(args={}, returns=":object",
         doc="get environment variables",

@@ -68,6 +68,36 @@ def newline(ev: "Evaluator") -> None:
 # ---------------------------------------------------------------------------
 
 
+#: opcode names produced by the encoder, for ``:bytecode`` mistakes
+def _to_bytecode(ev, value: V.Value) -> V.Value:
+    """``to :bytecode [..]`` -> compile the block to a translation.
+
+    Upstream (``helpers/conversion.nim``) evaluates the block through
+    ``doEval`` and wraps the resulting Translation: a constant pool plus the
+    instruction stream.  A dictionary carrying ``data``/``code`` round-trips.
+    """
+    from ..bytecode import compile_block
+
+    if value.kind == "bytecode":
+        return value
+    if value.kind in ("block", "inline"):
+        tree = ev._tree_for(value)
+        consts, code = compile_block(tree)
+        return V.Bytecode(consts, code)
+    if value.kind in ("dictionary", "object"):
+        data = value.data
+        if "data" in data and "code" in data:
+            items = data["data"]
+            raw = data["code"]
+            constants = list(items.data) if isinstance(items, V.Block) else []
+            stream = bytes(int(x.data) for x in raw.data) if isinstance(raw, V.Block) else b""
+            return V.Bytecode(constants, stream)
+    raise ArturoError(
+        "Conversion Error",
+        "Got value:\n    " + _conversion_preview(value)
+        + "\n\nConversion to given type is not supported:\n    :bytecode")
+
+
 def convert(ev, name: str, value: V.Value) -> V.Value:
     return _convert_one(ev, name, value)
 
@@ -105,9 +135,38 @@ def convert_elementwise(ev, types: V.Block, value: V.Value) -> V.Value:
     return convert(ev, names[0], value)
 
 
+def require_block_size(items, expected: int) -> None:
+    """upstream ``requireBlockSize``: a conversion block must have N elements."""
+    if len(items) != expected:
+        fail(f"Incompatible block size: {len(items)}\nExpected: {expected}")
+
+
+def require_numeric_element(item: V.Value) -> None:
+    """upstream ``requireValue``: block conversion elements must be numbers."""
+    if item.kind not in ("integer", "floating"):
+        fail(f"Incompatible value inside block parameter: {V.to_string(item)}")
+
+
+def _conversion_preview(value: V.Value) -> str:
+    """`<value> :<type>`, the way upstream spells the offending value."""
+    return f"{V.to_string(value)} :{value.kind}"
+
+
+def _conversion_failed(value: V.Value, name: str, hint: str = ""):
+    err = ArturoError(
+        "Conversion Error",
+        "Got value:\n    " + _conversion_preview(value)
+        + "\n\nFailed while trying to convert to:\n    :" + name.lower())
+    err.hint = hint
+    return err
+
+
 def _convert_one(ev, name: str, value: V.Value) -> V.Value:
     from .types import _build_object
 
+    if value.kind == "error" and name.lower() in ("string", "literal"):
+        # upstream conversion.nim: converting an error yields its kind label
+        return V.String(V.to_string(value.data["kind"]))
     if name == "string":
         fmt = attr(ev, "format", None)
         if fmt is not None and value.kind == "complex":
@@ -188,14 +247,29 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
         if value.kind == "rational":
             return value
         if value.kind in ("block", "inline"):
+            # upstream conversion.nim: exactly two elements, both numeric
             items = value.data
-            num = to_int(items[0]) if items else 0
-            den = to_int(items[1]) if len(items) > 1 else 1
-            return V.Rational(num, den)
+            require_block_size(items, 2)
+            for item in items:
+                require_numeric_element(item)
+            return V.Rational(to_int(items[0]), to_int(items[1]))
         if value.kind in ("integer", "floating", "rational"):
             return V.Rational(Fraction(to_number(value)).limit_denominator(10**9))
         fail(f"cannot convert {value.kind} to rational", "Conversion Error")
     if name == "logical":
+        if value.kind == "string":
+            # upstream: only the three literal spellings convert
+            text = value.data.strip()
+            if text == "true":
+                return V.TRUE
+            if text == "false":
+                return V.FALSE
+            if text == "maybe":
+                return V.Logical("maybe")
+            raise _conversion_failed(
+                value, name,
+                "Make sure the passed string contains one of the\n"
+                "supported values: `true`, `false`, or `maybe`.")
         return V.Logical(V.is_true(value))
     if name == "complex":
         if value.kind == "complex":
@@ -203,15 +277,13 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
         if is_num(value):
             return V.Complex(complex(to_number(value), 0))
         if value.kind in ("block", "inline"):
+            # upstream conversion.nim: exactly two elements, both numeric
             items = value.data
-            return V.Complex(complex(to_number(items[0]),
-                                     to_number(items[1]) if len(items) > 1 else 0))
-        if value.kind == "string":
-            text = value.data.strip()
-            try:
-                return V.Complex(complex(text.replace("i", "j")))
-            except ValueError:
-                fail(f"cannot convert to :complex", "Conversion Error")
+            require_block_size(items, 2)
+            for item in items:
+                require_numeric_element(item)
+            return V.Complex(complex(to_number(items[0]), to_number(items[1])))
+        fail("cannot convert to :complex", "Conversion Error")
     if name == "char":
         if value.kind == "integer":
             return V.Char(chr(value.data))
@@ -227,6 +299,11 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
     if name == "dictionary":
         if value.kind == "dictionary":
             return value
+        if value.kind == "store":
+            from .databases import store_loaded
+
+            store_loaded(value, ev)
+            return V.Dictionary(dict(value.data))
         if value.kind == "object":
             return V.Dictionary(dict(value.data))
         if value.kind in ("block", "inline"):
@@ -270,8 +347,13 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
             enc = encoding.data if isinstance(encoding, V.String) else "utf-8"
             return V.Binary(data.encode(enc))
         if value.kind == "integer":
-            length = to_int(attr(ev, "length", V.Integer(1)))
-            return V.Binary(value.data.to_bytes(length, "big", signed=False))
+            # upstream (numberToBinary): minimal big-endian bytes
+            return V.Binary(int_to_binary(value.data))
+        if value.kind == "floating":
+            import struct
+
+            # upstream: a :floating is always 8 bytes (IEEE-754, big-endian)
+            return V.Binary(struct.pack(">d", float(value.data)))
         if value.kind == "block":
             return V.Binary(bytes(to_int(x) for x in value.data))
         return V.Binary(bytes(value.data))
@@ -295,7 +377,12 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
                 return V.Date(nimtime.parse(V.to_string(value), fmt.data))
             except ValueError:
                 fail("cannot parse date", "Conversion Error")
-        return V.Date(value.data)
+        # upstream only converts strings and integers: anything else is an
+        # unsupported conversion (a bare float used to reach the Date writer)
+        raise ArturoError(
+            "Conversion Error",
+            "Got value:\n    " + _conversion_preview(value)
+            + "\n\nConversion to given type is not supported:\n    :date")
     if name == "quantity":
         unit = attr(ev, "unit", None)
         if value.kind == "block" and len(value.data) >= 2:
@@ -311,12 +398,22 @@ def _convert_one(ev, name: str, value: V.Value) -> V.Value:
         return V.Color(V.to_string(value))
     if name == "function":
         return value
+    if name.lower() == "errorkind":
+        if value.kind in ("errorkind", "error"):
+            return value if value.kind == "errorkind" else value.data["kind"]
+        return V.ErrorKind(V.to_string(value))
+
+    if name == "bytecode":
+        return _to_bytecode(ev, value)
     if name == "string":
         return V.String(V.to_string(value))
     spec = ev.ctx.library.lookup_type(name)
     if spec is not None:
         return _build_object(ev, name, spec, value)
-    fail(f"cannot convert to :{name}", "Conversion Error")
+    raise ArturoError(
+        "Conversion Error",
+        "Got value:\n    " + _conversion_preview(value)
+        + "\n\nConversion to given type is not supported:\n    :" + name.lower())
 
 
 # --- reflection / code generation -------------------------------------------
@@ -748,21 +845,43 @@ def _continue(ev, args):
     raise ContinueSignal()
 
 
-# attribute audit (pyart, hand-verified 2026-11-30): hidden, not implemented: .that
+# attribute audit (pyart, hand-verified 2026-11-30): `.that` implemented (custom
+# failure message); upstream declares no other attribute and neither do we.
 @pymeta(args={"condition": [":block"]}, returns=":nothing",
         doc="assert given condition is true, or exit",
         example=[
             "num: input \"give me a positive number\"\n\nensure [num > 0]\n\nprint \"good, the number is positive indeed. let's continue...\"",
             "ensure.that: \"Wrong calc\" ->  0 = 1 + 1\n; >> Assertion | \"Wrong calc\": [0 = 1 + 1]\n;        error |",
         ],
-        attrs={"message": {"types": [":string"], "description": "custom message when the assertion fails"}})
+        attrs={"that": {"types": [":string"], "description": "prints a custom message when ensure fails"}})
 @impl("ensure")
 def _ensure(ev, args):
-    message = attr(ev, "message", None)
-    value = ev.do_block(args[0]) if isinstance(args[0], V.Block) else args[0]
-    if value is not V.VOID and not V.is_true(value):
-        text = message.data if isinstance(message, V.String) else "Assertion failed"
-        raise ArturoError("Assertion Failed", text)
+    from ..codify import codify
+
+    # upstream's attribute is `.that`; `.message` was never a thing
+    message = attr(ev, "that", None)
+    action = args[0]
+    # upstream is `execUnscoped(x)` then `if isFalse(stack.pop())`: the block
+    # runs unscoped so every statement leaves its value on the VM stack, and
+    # the *last* one decides.  Running it scoped (the old `do_block`) both
+    # swallowed statement side effects and turned a valueless block into a
+    # silent pass - `ensure [print "x"]` never failed.
+    if isinstance(action, V.Block):
+        value = ev.do_block_unscoped(action)
+    else:
+        value = action
+    # anything that is not a logical false (`false`) fails the assertion:
+    # a block whose last statement produced no value is `nothing`, which is
+    # NOT false, so upstream fails there too (`isFalse(nothing)` is true only
+    # for the flag-carrying false)
+    if value is V.VOID or value is None or V.is_false(value):
+        tried = codify(action) if isinstance(action, V.Block) else V.to_string(action)
+        if isinstance(message, V.String):
+            text = ("Unable to ensure:\n    " + message.data + "\n\n"
+                    "Tried: \n    " + tried)
+        else:
+            text = "Tried:\n    " + tried
+        raise ArturoError("Assertion Error", text)
     return VOID
 
 

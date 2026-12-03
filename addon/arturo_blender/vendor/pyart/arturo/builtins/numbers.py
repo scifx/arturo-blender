@@ -1153,6 +1153,54 @@ def _infinite(ev, args):
 
 
 # -- constants ---------------------------------------------------------------
+_ERROR_KINDS = {
+    "arithmeticError": "Arithmetic Error",
+    "assertionError": "Assertion Error",
+    "conversionError": "Conversion Error",
+    "indexError": "Index Error",
+    "libraryError": "Library Error",
+    "nameError": "Name Error",
+    "packageError": "Package Error",
+    "runtimeError": "Runtime Error",
+    "syntaxError": "Syntax Error",
+    "systemError": "System Error",
+    "typeError": "Type Error",
+    "uiError": "UI Error",
+    "valueError": "Value Error",
+    "vmError": "VM Error",
+}
+
+# upstream `VErrorKind.description` (``src/vm/values/custom/verror.nim``)
+_ERROR_DESCRIPTIONS = {
+    "Syntax Error": "Unable to parse input code",
+    "Command-line Error": "Something went wrong while processing given command-line arguments",
+    "Assertion Error": "Runtime check failed",
+    "Conversion Error": "Problem when converting value to given type",
+    "Index Error": "Cannot resolve requested index",
+    "Name Error": "Cannot resolve requested value",
+    "Type Error": "Erroneous type found",
+}
+
+
+_LABEL_TO_NAME = {label: name for name, label in _ERROR_KINDS.items()}
+
+
+def errorkind_for(label: str) -> V.ErrorKind:
+    """Resolve an error label back to its ``:errorkind`` value.
+
+    Builtin labels keep their upstream ``VErrorKind`` description; anything
+    else is a user-defined kind (``to :errorKind "Custom"``) and is carried
+    through verbatim.  Labels pyart raises without an upstream counterpart
+    (``Generic Error`` / ``User Error``) map to ``Runtime Error``, exactly like
+    upstream's generic error kind.
+    """
+    if label in _LABEL_TO_NAME:
+        return V.ErrorKind(label, _ERROR_DESCRIPTIONS.get(label, ""))
+    if label in ("Generic Error", "User Error", "Script Error"):
+        return V.ErrorKind("Runtime Error")
+    return V.ErrorKind(label)
+
+
 def register_constants(library) -> None:
     from ..builtins import quantities as _quantities
 
@@ -1174,15 +1222,11 @@ def register_constants(library) -> None:
         "∅": V.NULL,
         "any": V.ANY,
         "_": V.ANY,
-        # error kinds (used with ``try`` / ``panic``)
+        # error kinds (used with ``try`` / ``panic``); labels from
+        # upstream ``src/vm/values/custom/verror.nim``
         **{
-            name: V.String(name[:1].upper() + name[1:])
-            for name in (
-                "arithmeticError", "assertionError", "conversionError", "indexError",
-                "libraryError", "nameError", "packageError", "runtimeError",
-                "syntaxError", "systemError", "typeError", "uiError", "valueError",
-                "vmError",
-            )
+            name: V.ErrorKind(label, _ERROR_DESCRIPTIONS.get(label, ""))
+            for name, label in _ERROR_KINDS.items()
         },
     }
 

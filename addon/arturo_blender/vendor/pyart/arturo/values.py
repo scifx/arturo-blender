@@ -36,7 +36,7 @@ TYPES = {
     "literal", "label", "path", "pathliteral", "pathlabel", "symbol", "symbolliteral", "type",
     "function", "regex", "version", "color", "unit", "quantity", "date",
     "binary", "attribute", "attributelabel", "nothing", "store", "error",
-    "bytecode", "socket", "any",
+    "bytecode", "socket", "any", "errorkind",
 }
 
 
@@ -46,6 +46,10 @@ class Value:
     kind = "nothing"
     # Arbitrary annotation values (`.function` metadata) live here.
     ann: Optional[Dict[str, "Value"]] = None
+
+    #: Line in the source it was parsed from (0 = unknown).  Kept on the
+    #: parsed values so errors can point at the statement that raised them.
+    ln: int = 0
 
     # -- introspection ----------------------------------------------------
     def set_kind(self, kind):
@@ -328,6 +332,70 @@ class Binary(Value):
 
     def __hash__(self):
         return hash(("binary", self.data))
+
+
+class Bytecode(Value):
+    """``to :bytecode [..]`` - a block compiled to constants + instructions.
+
+    Upstream keeps a ``Translation`` (a constant pool plus the byte stream
+    that refers to it by index).  The two are exposed as the ``data`` and
+    ``code`` fields of the value, exactly like ``vm/values/value.nim``.
+    """
+
+    kind = "bytecode"
+
+    def __init__(self, data=(), code=b""):
+        self.data = BlockData(data)
+        self.code = bytes(code)
+
+    def __hash__(self):
+        return hash(("bytecode", tuple(map(id, self.data)), self.code))
+
+
+class Store(Value):
+    """``store "name"`` - a persistent dictionary kept in a file on disk.
+
+    Mirrors upstream ``helpers/stores.nim``: the data is an ordered
+    dictionary that is loaded lazily from ``path`` and written back
+    according to ``kind`` (``native`` Arturo code, or ``json``).  An
+    autosaved store writes the changed key after every assignment; a
+    *deferred* store (``store.deferred``) only marks itself pending and is
+    flushed when the program ends.  Every store created in a process is
+    tracked in :data:`STORES` for that final flush.
+    """
+
+    kind = "store"
+    frozen = False
+
+    def __init__(self, path="", kind="native", autosave=True,
+                 global_store=False, data=None):
+        self.path = path
+        self.store_kind = kind
+        #: name of the attribute that created it (native/json), kept apart
+        #: from ``kind`` which every value uses for its :type
+        self.autosave = autosave
+        self.global_store = global_store
+        self.data: Dict[str, Value] = dict(data) if data else OrderedDefault()
+        self.loaded = data is not None
+        self.pending = False
+
+    __hash__ = Value.__hash__
+
+
+#: every store opened by the running program (upstream's global ``Stores``)
+STORES: List["Store"] = []
+
+
+class Event(Value):
+    """``event 'name`` - a named event handlers can subscribe to."""
+
+    kind = "event"
+
+    def __init__(self, name=""):
+        self.data = str(name)
+
+    def __hash__(self):
+        return hash(("event", self.data))
 
 
 class Date(Value):
@@ -716,7 +784,13 @@ class Type(Value):
     kind = "type"
 
     def __init__(self, data=""):
-        self.data = str(data)
+        name = str(data)
+        # upstream `newType(string)`: builtin type names resolve
+        # case-insensitively (``:STRING`` -> ``:string``); anything else is a
+        # user type and keeps its spelling verbatim
+        if name.lower() in TYPES:
+            name = name.lower()
+        self.data = name
 
     def __hash__(self):
         return hash(("type", self.data))
@@ -737,6 +811,22 @@ class AttributeLabel(Value):
     def __init__(self, data="", value=None):
         self.data = str(data)
         self.value = value
+
+    __hash__ = Value.__hash__
+
+
+class ErrorKind(Value):
+    """`:errorkind` - a named runtime error category (`runtimeError`, ...).
+
+    Upstream keeps these as constants; the label is both the printed form and
+    what ``errorkind?`` / ``\label`` see.
+    """
+
+    kind = "errorkind"
+
+    def __init__(self, label="Runtime Error", description=""):
+        self.data = str(label)
+        self.description = str(description)
 
     __hash__ = Value.__hash__
 
@@ -841,7 +931,7 @@ def value_key(v: Value):
     k = v.kind
     if k in ("integer", "floating", "rational", "logical", "string", "char",
              "word", "literal", "symbolliteral", "label", "symbol", "type", "version", "color",
-             "null", "nothing", "any"):
+             "null", "nothing", "any", "errorkind"):
         return (k, v.data)
     if k in ("block", "inline"):
         return (k, tuple(value_key(x) for x in v.data))
@@ -901,6 +991,12 @@ def eq_key(v: Value):
         return ("blk", tuple(eq_key(x) for x in v.data))
     if k == "dictionary" or k == "environment":
         return ("dict", tuple(sorted((name, eq_key(val)) for name, val in v.data.items())))
+    if k == "store":
+        # upstream: two stores are equal when they point at the same file
+        # with the same kind - their contents are irrelevant
+        return ("store", v.path, v.store_kind)
+    if k == "event":
+        return ("event", v.data)
     if k == "object":
         return ("obj", tuple(sorted((name, eq_key(val)) for name, val in v.data.items())),
                 None if v.proto is None else eq_key(v.proto))
@@ -923,6 +1019,8 @@ def eq_key(v: Value):
         return ("q", eq_key(v.value), v.unit)
     if k in ("path", "pathliteral", "pathlabel"):
         return (k, tuple(eq_key(x) for x in v.data))
+    if k == "errorkind":
+        return ("ek", v.data)
     if k == "error":
         return ("err", tuple(sorted((name, eq_key(val)) for name, val in v.data.items())))
     if k == "function":
@@ -964,15 +1062,20 @@ def same_value(a: Value, b: Value) -> bool:
         # blocks and inlines compare equal (Arturo is lenient here)
         if {ka, kb} <= {"block", "inline"}:
             return _seq_eq(a.data, b.data)
-        # a one-character string and a char are interchangeable
-        if {ka, kb} <= {"string", "char"} and len(a.data) == 1 and len(b.data) == 1:
-            return a.data == b.data
+        # upstream: a :char never equals a :string, even a 1-char one
+        # (`"A" = 'A'` => false, `"A" <> 'A'` => true)
         return False
 
+    if ka == "version":
+        # upstream vversion.nim: compare major/minor/patch/prerelease; the
+        # `+build` metadata is not part of the comparison
+        from .builtins import compare_versions
+
+        return compare_versions(a.data, b.data) == 0
     if ka == "string" or ka == "char" or ka == "word" or ka == "literal" \
             or ka == "symbolliteral" \
-            or ka == "symbol" or ka == "version" or ka == "type" or ka == "label" \
-            or ka == "unit" or ka == "color":
+            or ka == "symbol" or ka == "type" or ka == "label" \
+            or ka == "unit" or ka == "color" or ka == "errorkind":
         return a.data == b.data
     if ka == "null" or ka == "nothing":
         return True
@@ -989,6 +1092,10 @@ def same_value(a: Value, b: Value) -> bool:
             if not same_value(a.data[k], b.data[k]):
                 return False
         return True
+    if ka == "store":
+        return a.path == b.path and a.store_kind == b.store_kind
+    if ka == "event":
+        return a.data == b.data
     if ka == "object":
         return same_value(Dictionary(a.data), Dictionary(b.data)) and a.proto == b.proto
     if ka == "range":
@@ -1268,6 +1375,10 @@ def to_string(v: Value) -> str:
         return "[" + " ".join(block_item_str(x) for x in strip_newlines(v.data)) + "]"
     if k == "dictionary" or k == "environment":
         return "[" + " ".join(f"{key}:{block_item_str(val)}" for key, val in v.data.items()) + "]"
+    if k == "store":
+        return "[" + " ".join(f"{key}:{block_item_str(val)}" for key, val in v.data.items()) + "]"
+    if k == "event":
+        return f"<event>({v.data})"
     if k == "object":
         if _object_print_hook is not None:
             hooked = _object_print_hook(v)
@@ -1280,10 +1391,11 @@ def to_string(v: Value) -> str:
                       f"'{chr(v.stop)}'" if isinstance(v.stop, int) else str(v.stop))
             if v.step == 1:
                 return f"{bounds[0]}..{bounds[1]}"
-            return f"{bounds[0]}..{bounds[1]}..{v.step}"
+            return f"{bounds[0]}..{bounds[1]} ({v.step})"
         if v.step == 1:
             return f"{v.start}..{v.stop}"
-        return f"{v.start}..{v.stop}..{v.step}"
+        # upstream spells a stepped range as `1..5 (2)`
+        return f"{v.start}..{v.stop} ({v.step})"
     if k == "type":
         return ":" + v.data
     if k == "unit":
@@ -1332,6 +1444,8 @@ def to_string(v: Value) -> str:
         return "\\".join(to_string(p) for p in v.data)
     if k == "pathliteral":
         return "'" + "\\".join(to_string(p) for p in v.data)
+    if k == "errorkind":
+        return v.data
     if k == "error":
         return (
             (v.data.get("message").data if isinstance(v.data.get("message"), String) else "")
@@ -1395,20 +1509,25 @@ def is_truthy(v: Value) -> bool:
 
 
 def is_true(v: Value) -> bool:
-    """Strict test: only a logical ``true`` passes (used by ``select``)."""
-    k = v.kind
-    if k == "logical":
-        return v.data is True or v.data == "maybe"
-    if k in ("null", "nothing"):
-        return False
-    if k == "integer":
-        return v.data != 0
-    if k == "floating":
-        return v.data != 0.0
-    if k == "string":
-        return v.data != ""
-    if k in ("block", "inline"):
-        return len(v.data) > 0
-    if k == "dictionary" or k == "environment":
-        return len(v.data) > 0
-    return True
+    """Upstream's ``isTrue``: is the value's ``IsTrue`` *flag* set?
+
+    Only a :logical value carries these flags (``flags.nim``: ``LogicalF`` is
+    ``{IsTrue, IsFalse, IsMaybe}``), so - unlike :func:`is_truthy` - every
+    non-logical value is *not* true here, not even ``1`` or a non-empty
+    string, and neither is ``maybe`` (that value only has the ``IsMaybe``
+    flag).  This is the test the iterator predicates use (``select``,
+    ``enumerate``, ``some?``, ``collect``, ``case``), which is why
+    ``select 1..3 [x][x]`` returns nothing.
+    """
+    # note: `maybe` carries only the IsMaybe flag, so it is neither true
+    # (`select` skips it) nor false (`filter` skips it)
+    return v.kind == "logical" and v.data is True
+
+
+def is_false(v: Value) -> bool:
+    """Upstream's ``isFalse``: is the value's ``IsFalse`` flag set?
+
+    Only a :logical ``false`` qualifies; ``null``, ``0``, ``""`` and an empty
+    block are *not* false (``filter`` therefore keeps none of them).
+    """
+    return v.kind == "logical" and v.data is False

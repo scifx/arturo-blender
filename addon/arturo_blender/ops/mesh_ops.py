@@ -135,15 +135,74 @@ def mesh_from_data(verts, faces=None, location=None, edges=None, **kw):
     return _build("Mesh", vs, es, fs, kw, location)
 
 
-@op("mesh.data", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict", doc="读回网格的点 / 边 / 面原始数据")
-def mesh_data(object):  # noqa: A002
+@op("mesh.loft",
+    args=(A("sections", "block", "截面环数组；每环由相同数量的三维点组成"),
+          A("location", "vec3", "放在哪 [x y z]")),
+    opts=_COMMON + (O("caps", "bool", True, "封住首尾截面"),),
+    returns="dict", doc="连接一串有序截面环，放样成封闭或开口网格",
+    examples=('截面放样 [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]] '
+              '[[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]',))
+def mesh_loft(sections, location, caps=True, **kw):
+    if not isinstance(sections, (list, tuple)) or len(sections) < 2:
+        raise OpError("bad_type", op="mesh.loft", param="sections",
+                      expect="至少两圈截面", got=str(type(sections).__name__))
+    rings = []
+    try:
+        for ring in sections:
+            if not isinstance(ring, (list, tuple)):
+                raise TypeError("截面必须是点数组")
+            points = []
+            for point in ring:
+                if not isinstance(point, (list, tuple)) or len(point) != 3:
+                    raise TypeError("每个点必须是三维坐标 [x y z]")
+                xyz = tuple(float(c) for c in point)
+                if not all(math.isfinite(c) for c in xyz):
+                    raise ValueError("坐标必须是有限数值")
+                points.append(xyz)
+            rings.append(points)
+    except (TypeError, ValueError) as exc:
+        raise OpError("bad_type", op="mesh.loft", param="sections",
+                      expect="每个截面由三维坐标组成", got=str(exc)) from exc
+    count = len(rings[0])
+    if count < 3 or any(len(ring) != count for ring in rings):
+        raise OpError("bad_type", op="mesh.loft", param="sections",
+                      expect="每圈至少三个、且各圈点数相同", got=str([len(r) for r in rings]))
+
+    verts = [point for ring in rings for point in ring]
+    faces = []
+    for section in range(len(rings) - 1):
+        start, next_start = section * count, (section + 1) * count
+        for i in range(count):
+            j = (i + 1) % count
+            faces.append((start + i, start + j, next_start + j, next_start + i))
+    if caps:
+        faces.append(tuple(reversed(range(count))))
+        end = (len(rings) - 1) * count
+        faces.append(tuple(range(end, end + count)))
+    return _build("Loft", verts, [], faces, kw, location)
+
+
+@op("mesh.data", args=(A("object", "object", "物体"),),
+    opts=(O("normals", "bool", False,
+            "连法线一起给：点法线和面法线各一张表"),),
+    returns="dict", doc="读回网格的点 / 边 / 面原始数据",
+    examples=("读取网格 板",
+              "读取网格.法线 板"))
+def mesh_data(object, normals=False):  # noqa: A002
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
-    return {"name": ob.name,
-            "verts": [[round(c, 6) for c in v] for v in verts],
-            "edges": [list(e) for e in edges],
-            "faces": [list(f) for f in faces]}
+    out = {"name": ob.name,
+           "verts": [[round(c, 6) for c in v] for v in verts],
+           "edges": [list(e) for e in edges],
+           "faces": [list(f) for f in faces]}
+    # 法线要扫一遍全部面才算得出来，几十万面的网格上不便宜。
+    # 大多数调用只想要点和面，所以默认不算，要才给。
+    if normals:
+        out["vertNormals"] = [[round(c, 6) for c in n]
+                              for n in mk.vertex_normals(verts, faces)]
+        out["faceNormals"] = [[round(c, 6) for c in mk.face_normal(verts, f)]
+                              for f in faces]
+    return out
 
 
 @op("mesh.stats", args=(A("object", "object", "物体"),), opts=(),

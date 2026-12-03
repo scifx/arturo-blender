@@ -52,7 +52,7 @@ def _info(ob, con) -> dict:
           O("influence", "number", None, "影响力 0–1"),
           O("name", "string", None, "约束名称")),
     returns="any", doc="给物体加一条约束（29 种类型通用）",
-    examples=('加约束 柱子 "TRACK_TO" .目标: 摄像机',
+    examples=('加约束.目标: 摄像机 柱子 "TRACK_TO"',
               '找物体 "眼*" | 加约束 "DAMPED_TRACK" .目标: "焦点"'))
 def constraint_add(objects, type, target=None, influence=None, name=None):  # noqa: A002
     obs = _bl.resolve_objects(objects)
@@ -93,7 +93,7 @@ def constraint_list(objects):
 @op("constraint.clear", args=(A("objects", "objects", "一个或一批物体"),),
     opts=(O("type", "string", None, "只清某一种类型"),),
     returns="any", doc="清掉物体身上的约束",
-    examples=("清约束 柱子", '清约束 柱子 .类型: "TRACK_TO"'))
+    examples=("清约束 柱子", '清约束.类型: "TRACK_TO" 柱子'))
 def constraint_clear(objects, type=None):  # noqa: A002
     obs = _bl.resolve_objects(objects)
     want = _ctype(type) if type else None

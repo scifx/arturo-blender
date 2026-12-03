@@ -92,15 +92,39 @@ class Interpreter:
                 return V.NULL
             except _E.ContinueSignal:
                 return V.NULL
+            except _E.ArturoError as err:
+                # attribute the error to the statement that raised it, so the
+                # CLI report can point at the offending source line
+                if not getattr(err, "line", 0):
+                    err.line = getattr(self.evaluator, "line", 0)
+                raise
         finally:
             if not keep_stack:
                 self.context.value_stack.clear()
+            # a program is a program: when the top-level run ends, whatever
+            # event handlers are still queued fire, and deferred stores are
+            # written out (upstream's `addExitProc` / `savePendingStores`)
+            if not keep_stack:
+                self.finish()
 
     def exec_file(self, path: str) -> Optional[V.Value]:
         with open(path, "r", encoding="utf-8") as fh:
             source = fh.read()
         self.context.cwd = None
         return self.exec(source, path=path)
+
+    def save_stores(self) -> None:
+        """Flush deferred stores (upstream saves them when the program ends)."""
+        from .builtins.databases import save_pending_stores
+
+        save_pending_stores()
+
+    def finish(self) -> None:
+        """Program teardown: run pending event handlers, then save stores."""
+        from .builtins.events import run_pending_handlers
+
+        run_pending_handlers(self.evaluator)
+        self.save_stores()
 
     def register_python(self, fn, name: Optional[str] = None) -> V.Value:
         """Register ``fn`` (usually a ``@pyword``-decorated function) as a word.

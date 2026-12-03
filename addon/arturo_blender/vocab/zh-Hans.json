@@ -81,6 +81,11 @@
     "fps": "帧率",
     "path": "路径",
     "frames": "帧序列",
+    "subframe": "子帧",
+    "seconds": "秒",
+    "duration": "时长",
+    "enabled": "启用",
+    "kinematic": "由动画驱动",
     "curves": "曲线数",
     "cleared": "已清除",
     "engine": "引擎",
@@ -118,6 +123,18 @@
     "center": "中心",
     "position": "坐标",
     "deleted": "已删除",
+    "length": "长度",
+    "origin": "中点",
+    "vertNormals": "点法线",
+    "faceNormals": "面法线",
+    "file": "文件",
+    "files": "文件数",
+    "detail": "明细",
+    "bytes": "字节",
+    "savedTo": "存到",
+    "formats": "格式表",
+    "note": "说明",
+    "names": "名称表",
     "linked": "关联复制",
     "collection": "集合",
     "children": "子物体表",
@@ -163,7 +180,6 @@
     "scale": "缩放",
     "factor": "倍数",
     "size": "大小",
-    "radius": "半径",
     "depth": "高度",
     "major": "主半径",
     "minor": "管半径",
@@ -173,8 +189,7 @@
     "index": "编号",
     "indices": "编号表",
     "position": "坐标",
-    "min": "最小",
-    "max": "最大",
+    "point": "过点",
     "direction": "方向",
     "tolerance": "容差",
     "thickness": "厚度",
@@ -186,10 +201,18 @@
     "pivot": "中心",
     "axis": "轴",
     "angle": "角度",
+    "source": "从",
+    "whole": "全包",
+    "weld": "焊接",
+    "cell": "格子",
+    "selectedOnly": "只限选区",
     "type": "类型",
     "settings": "参数",
     "levels": "级别",
     "count": "数量",
+    "state": "开",
+    "enabled": "启用",
+    "kinematic": "由动画驱动",
     "width": "宽度",
     "color": "颜色",
     "roughness": "粗糙度",
@@ -204,7 +227,6 @@
     "verts": "点表",
     "edges": "边表",
     "frame": "帧",
-    "start": "起始编号",
     "end": "结束帧",
     "fps": "帧率",
     "path": "路径",
@@ -238,10 +260,19 @@
     "collection": "集合",
     "relative": "相对",
     "inside": "朝内",
+    "space": "坐标系",
+    "normals": "法线",
+    "normal": "法线",
+    "clear": "清除",
+    "paths": "路径",
+    "separate": "分开",
+    "applyModifiers": "应用修改器",
     "fill": "填充",
     "x": "横向分段",
     "y": "纵向分段",
     "smooth": "平滑",
+    "sections": "截面环",
+    "caps": "封口",
     "invert": "反选",
     "none": "全不选",
     "write": "写盘",
@@ -253,8 +284,12 @@
     "render": "渲染",
     "select": "选取",
     "new": "新建",
+    "start": "起始编号",
     "influence": "影响",
     "pairs": "对表",
+    "radius": "半径",
+    "max": "最大",
+    "min": "最小",
     "passive": "被动",
     "mass": "质量",
     "shape": "形状",
@@ -306,6 +341,14 @@
       "word": "场景信息",
       "doc": "当前场景的总体情况：帧范围、引擎、分辨率、物体数"
     },
+    "scene.now": {
+      "word": "当前",
+      "doc": "现在停在第几帧、帧率多少、换算成秒是多少",
+      "example": [
+        "当前 | print",
+        "打印 当前\\秒"
+      ]
+    },
     "scene.objects": {
       "word": "列出物体",
       "doc": "列出场景里的物体"
@@ -322,14 +365,14 @@
       "doc": "按名字通配找出一批物体",
       "example": [
         "找物体 \"shard*\"",
-        "找物体 \"*\" .类型: \"MESH\""
+        "找物体.类型: \"MESH\" \"*\""
       ]
     },
     "collection.objects": {
       "word": "集合内",
       "doc": "列出某个集合里的物体",
       "example": [
-        "集合内 \"建筑\" .递归"
+        "集合内.递归 \"建筑\""
       ]
     },
     "object.hide": {
@@ -351,7 +394,7 @@
       "word": "加约束",
       "doc": "给物体加一条约束（29 种类型通用）",
       "example": [
-        "加约束 柱子 \"TRACK_TO\" .目标: 摄像机"
+        "加约束.目标: 摄像机 柱子 \"TRACK_TO\""
       ]
     },
     "constraint.list": {
@@ -362,7 +405,7 @@
       "word": "清约束",
       "doc": "清掉物体身上的约束",
       "example": [
-        "清约束 柱子 .类型: \"TRACK_TO\""
+        "清约束.类型: \"TRACK_TO\" 柱子"
       ]
     },
     "object.pairNearby": {
@@ -376,8 +419,16 @@
       "word": "设刚体",
       "doc": "给物体装上刚体",
       "example": [
-        "设刚体 碎块 .质量: 2.0",
+        "设刚体.质量: 2.0 碎块",
         "找物体 \"ground*\" | 设刚体 .被动 .形状: \"网格\""
+      ]
+    },
+    "rigidbody.enable": {
+      "word": "刚体开关",
+      "doc": "开关刚体的动力学；关掉就停在原地不参与解算",
+      "example": [
+        "刚体开关 碎块 false",
+        "刚体开关 (找物体 \"碎块_*\") true"
       ]
     },
     "rigidbody.clear": {
@@ -402,12 +453,65 @@
       "word": "按面积选面",
       "doc": "挑出大于/小于某个面积的那些面",
       "example": [
-        "按面积选面 板 .最大: 0.01"
+        "按面积选面.最大: 0.01 板"
       ]
     },
     "mesh.selectLinked": {
       "word": "选相连",
       "doc": "把当前选区扩散到连通的整座岛"
+    },
+    "mesh.loopCut": {
+      "word": "环切",
+      "doc": "从选中的种子边沿四边面拓扑插入等距环线；不是平面切割",
+      "example": [
+        "按编号选.元素: \"边\" 机身 [12] | 环切 机身"
+      ]
+    },
+    "mesh.bisect": {
+      "word": "切割",
+      "doc": "用一个平面把网格切开，接缝上生成一圈新点",
+      "example": [
+        "切割 火箭 [0 0 1.5]"
+      ]
+    },
+    "mesh.smoothVerts": {
+      "word": "网格平滑",
+      "doc": "把点往邻居的平均位置挪，棱角变软（动几何，不是着色）",
+      "example": [
+        "网格平滑 岩石 3"
+      ],
+      "params": {
+        "factor": "强度",
+        "iterations": "遍数"
+      }
+    },
+    "mesh.unsubdivide": {
+      "word": "反细分",
+      "doc": "把网格变糙：一格里的点并成一个",
+      "example": [
+        "反细分 高模 1"
+      ]
+    },
+    "mesh.join": {
+      "word": "合并网格",
+      "doc": "把一批物体的网格接成一个（原来的会被删掉）",
+      "example": [
+        "找物体 \"零件*\" | 合并网格"
+      ]
+    },
+    "mesh.separate": {
+      "word": "分离元素",
+      "doc": "把互不相连的部分拆成各自独立的物体",
+      "example": [
+        "分离元素 碎石"
+      ]
+    },
+    "mesh.toLevel": {
+      "word": "转换层级",
+      "doc": "把选区换一级：点 / 边 / 面 / 元素 / 物体",
+      "example": [
+        "按编号选.元素:\"点\" 板 [0] | 转换层级 \"边\""
+      ]
     },
     "modifier.boolean": {
       "word": "布尔",
@@ -430,7 +534,10 @@
       "doc": "给物体改个名字",
       "example": [
         "改名 柱子 \"主柱\""
-      ]
+      ],
+      "params": {
+        "start": "起始编号"
+      }
     },
     "object.moveTo": {
       "word": "移到",
@@ -444,6 +551,46 @@
       "doc": "在当前位置上挪一段",
       "example": [
         "平移 柱子 [0 0 0.5]"
+      ]
+    },
+    "object.origin": {
+      "word": "物体中点",
+      "doc": "设置原点；刚体质心取这里",
+      "example": [
+        "物体中点 杯子"
+      ],
+      "params": {
+        "position": "位置"
+      }
+    },
+    "io.import": {
+      "word": "导入模型",
+      "doc": "导入模型文件，给文件夹就全导",
+      "example": [
+        "导入模型 \"~/a.obj\""
+      ],
+      "params": {
+        "pattern": "模式",
+        "format": "格式"
+      }
+    },
+    "io.export": {
+      "word": "导出模型",
+      "doc": "导出模型，可一物一文件",
+      "example": [
+        "导出模型 椅子 \"~/椅子.obj\""
+      ],
+      "params": {
+        "path": "路径",
+        "scale": "缩放",
+        "format": "格式"
+      }
+    },
+    "io.formats": {
+      "word": "模型格式",
+      "doc": "能导入导出哪些格式",
+      "example": [
+        "模型格式"
       ]
     },
     "object.rotate": {
@@ -469,7 +616,11 @@
     },
     "object.parent": {
       "word": "设置父子",
-      "doc": "把一个物体挂到另一个物体下面",
+      "doc": "把一个或一批子物体挂到同一个父物体下面",
+      "example": [
+        "设置父子 轮子 车身",
+        "找物体 \"轮子_*\" | 设置父子.保持变换 车身"
+      ],
       "params": {
         "child": "子物体",
         "parent": "父物体"
@@ -547,6 +698,13 @@
         "faces": "面表"
       }
     },
+    "mesh.loft": {
+      "word": "截面放样",
+      "doc": "把一串有序截面环连接成网格",
+      "example": [
+        "截面放样 [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]][[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]"
+      ]
+    },
     "mesh.data": {
       "word": "读取网格",
       "doc": "读回网格的点 / 边 / 面原始数据"
@@ -601,11 +759,19 @@
       "doc": "用一个长方体框住要选的点",
       "example": [
         "框选点 板 [-2 -2 0] [0 0 2]"
-      ]
+      ],
+      "params": {
+        "min": "下角",
+        "max": "上角"
+      }
     },
     "mesh.selectBoxFaces": {
       "word": "框选面",
-      "doc": "用一个长方体框住要选的面"
+      "doc": "用一个长方体框住要选的面",
+      "params": {
+        "min": "下角",
+        "max": "上角"
+      }
     },
     "mesh.selectIndices": {
       "word": "按编号选",
@@ -682,10 +848,41 @@
     },
     "mesh.setVertex": {
       "word": "设置顶点",
-      "doc": "移动某一个点",
+      "doc": "移动点，可以一次移一批",
       "example": [
         "设置顶点 板 0 [0 0 0.25]"
       ]
+    },
+    "mesh.setEdge": {
+      "word": "设置边",
+      "doc": "按中点挪边，整条平移",
+      "example": [
+        "设置边 板 3 [0 0 1]"
+      ]
+    },
+    "mesh.setFace": {
+      "word": "设置面",
+      "doc": "按中心挪面，形状不变",
+      "example": [
+        "设置面 板 0 [0 0 1]"
+      ]
+    },
+    "mesh.edge": {
+      "word": "读取边",
+      "doc": "读边：端点、中点、长度、法线",
+      "example": [
+        "读取边 板 0"
+      ]
+    },
+    "mesh.setNormal": {
+      "word": "设置法线",
+      "doc": "改顶点法线，只影响明暗",
+      "example": [
+        "设置法线 板 null [0 0 1]"
+      ],
+      "params": {
+        "index": "编号"
+      }
     },
     "mesh.vertex": {
       "word": "读取顶点",
@@ -727,7 +924,8 @@
       ],
       "params": {
         "width": "宽度",
-        "segments": "段数"
+        "segments": "段数",
+        "angle": "角度"
       }
     },
     "modifier.array": {
@@ -770,10 +968,11 @@
     },
     "material.paint": {
       "word": "上色",
-      "doc": "建个材质直接涂上去，一步到位",
+      "doc": "给一个或一批物体建材质并涂上，一步到位",
       "example": [
         "上色 柱子 \"#C0392B\"",
-        "上色.粗糙度:0.2.选中面 柱子 [0.95 0.78 0.26]"
+        "上色.粗糙度:0.2.选中面 柱子 [0.95 0.78 0.26]",
+        "找物体 \"翼_*\" | 上色.粗糙度:0.2 \"#C0392B\""
       ],
       "params": {
         "color": "颜色"
@@ -810,7 +1009,10 @@
       "doc": "这段动画从第几帧到第几帧",
       "example": [
         "帧范围 1 48"
-      ]
+      ],
+      "params": {
+        "start": "起始帧"
+      }
     },
     "anim.frame": {
       "word": "跳到帧",
@@ -929,7 +1131,10 @@
     },
     "render.animation": {
       "word": "渲染动画",
-      "doc": "渲染整段动画"
+      "doc": "渲染整段动画",
+      "params": {
+        "start": "起始帧"
+      }
     },
     "event.list": {
       "word": "事件列表",

@@ -1,14 +1,8 @@
-# 测试产物
-.testout/
-.testout-blender/
-.testout-*.txt
-.testout-gate.log
-
-# Python
 __pycache__/
 *.pyc
-
-# 编辑器 / 系统
-.DS_Store
-.idea/
-.vscode/
+.testout-*/
+.testout-*
+.pytest_cache/
+dist/
+build/
+*.zip

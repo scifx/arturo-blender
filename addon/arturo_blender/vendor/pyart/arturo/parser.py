@@ -177,6 +177,9 @@ SYMBOL_CHARS = set("~!@#$%^&*-=+<>/|?")
 class ParseError(Exception):
     def __init__(self, message, line=0):
         super().__init__(f"[line {line}] {message}")
+        self.message = message
+        self.detail = message
+        self.line = line
 
 
 # ---------------------------------------------------------------------------

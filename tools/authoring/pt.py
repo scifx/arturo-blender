@@ -5,17 +5,24 @@ OPS={
  "mesh.sphere":("criarEsfera","Cria uma esfera"),
  "mesh.extrude":("extrudar","Puxa as faces selecionadas","extrudar painel 0.8"),
  "mesh.selectFacing":("selecionarVoltadas","Seleciona faces viradas para uma direção"),
- "material.paint":("pintar","Cria um material e aplica no objeto",'pintar coluna "#C0392B"'),
+ "mesh.loopCut":("cortarAnel","Insere um anel de arestas pela topologia de quadriláteros"),
+ "mesh.loft":("criarPorSeções","Conecta anéis de seção ordenados em uma malha",
+              "criarPorSeções [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]][[-0.7 -0.7 2][-0.7 0.7 2][0.7 0.7 2][0.7 -0.7 2]]] [0 0 0]"),
+ "mesh.join":("unirMalhas","Une vários objetos numa só malha"),
+ "mesh.separate":("separarPartes","Separa partes desconectadas em objetos"),
+ "mesh.toLevel":("converterNivel","Converte a seleção entre vértice/aresta/face/elemento/objeto"),
+ "material.paint":("pintar","Cria um material e aplica a um ou vários objetos",'pintar coluna "#C0392B"'),
  "modifier.subsurf":("suavizar","Subdivide a superfície","suavizar coluna 2"),
  "object.moveTo":("moverPara","Coloca o objeto numa coordenada"),
  "render.still":("renderizar","Renderiza o quadro atual"),
 }
-PW={"object":"objeto","name":"nome","location":"posição","size":"tamanho","radius":"raio",
+PW={"object":"objeto","objects":"objetos","sections":"seções","caps":"tampas","name":"nome","location":"posição","size":"tamanho","radius":"raio",
     "depth":"altura","offset":"distância","color":"cor","levels":"nível","direction":"direção",
     "path":"caminho","segments":"segmentos"}
-PD={"object":"nome do objeto","location":"onde colocar [x y z]","size":"tamanho","radius":"raio",
+PD={"object":"nome do objeto","objects":"um ou vários objetos","location":"onde colocar [x y z]","size":"tamanho","radius":"raio",
     "depth":"altura","color":'cor: "#C0392B" ou [r g b]',"offset":"distância",
-    "levels":"nível de subdivisão","direction":"para onde aponta, ex. [0 0 1]"}
+    "levels":"nível de subdivisão","direction":"para onde aponta, ex. [0 0 1]",
+    "sections":"anéis ordenados de pontos [x y z]","caps":"fechar as duas pontas (padrão: sim)"}
 pack={"locale":"pt-BR","name":"Português (pacote parcial, demonstração)",
  "hidden":["event.on","event.off","event.emit"],
  "runtime":{"on":"quando","off":"pararDeOuvir","emit":"emitir","listen":"ouvir","event_arg":"evento",

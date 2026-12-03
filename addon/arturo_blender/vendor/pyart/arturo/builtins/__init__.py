@@ -272,15 +272,6 @@ _STUB_UPSTREAM_META = {
             'grayscale #red              ; => #808080\ngrayscale #green            ; => #404040\n\ngrayscale #FF44CC           ; => #A2A2A2',
         ],
     },
-    'hidden?': {
-        'args': {'file': [':string']},
-        'doc': 'check if file/folder at given path is hidden',
-        'returns': [':logical'],
-        'module': 'Files',
-        'example': [
-            'hidden? "README.md"     ; => false\nhidden? ".git"          ; => true',
-        ],
-    },
     'invert': {
         'args': {'color': [':literal', ':pathliteral', ':color']},
         'doc': 'get complement for given color',
@@ -292,11 +283,11 @@ _STUB_UPSTREAM_META = {
     },
     'iterator': {
         'args': {'source': [':integer', ':string', ':dictionary', ':object', ':inline', ':block', ':range']},
-        'doc': 'lazily convert a source into an iterator; equivalent in spirit to `to :iterator ...`',
+        'doc': 'lazily convert a source into an iterator',
         'returns': [':object'],
         'module': 'Iterators',
         'example': [
-            'it: iterator 1..3\nsame: to :iterator 1..3\n\nprint next it      ; 1\nprint next it      ; 2\nprint peek it      ; 3\nprint next it      ; 3',
+            'it: iterator 1..3\n\nprint next it      ; 1\nprint next it      ; 2\nprint peek it      ; 3\nprint next it      ; 3',
         ],
     },
     'iterator?': {
@@ -397,16 +388,6 @@ _STUB_UPSTREAM_META = {
             'it: iterator [10 20]\nprint peek it      ; 10\nprint next it      ; 10',
         ],
     },
-    'permissions': {
-        'args': {'file': [':string']},
-        'doc': 'check permissions of given file',
-        'returns': [':null', ':dictionary'],
-        'module': 'Files',
-        'example': [
-            'inspect permissions "bin/arturo"\n; [ :dictionary\n;     user    :\t[ :dictionary\n;         read     :\t\ttrue :boolean\n;         write    :\t\ttrue :boolean\n;         execute  :\t\ttrue :boolean\n;     ]\n;     group   :\t[ :dictionary\n;         read     :\t\ttrue :boolean\n;         write    :\t\tfalse :boolean\n;         execute  :\t\ttrue :boolean\n;     ]\n;     others  :\t[ :dictionary\n;         read     :\t\ttrue :boolean\n;         write    :\t\tfalse :boolean\n;         execute  :\t\ttrue :boolean\n;     ]\n; ]',
-            'permissions.set:#[others:#[write:true]] "bin/arturo"\n; gave write permission to \'others\'',
-        ],
-    },
     'receive': {
         'args': {'origin': [':socket', ':channel']},
         'doc': 'receive next message from selected socket or channel',
@@ -416,15 +397,6 @@ _STUB_UPSTREAM_META = {
             'client: accept server\nmessage: receive client',
             '; with deadline\nt: receive.async client\nr: wait.timeout: 5000 t      ; :error on timeout',
             "; from a channel\nJobs: channel 'jobs\nv: receive Jobs              ; parks until something sent",
-        ],
-    },
-    'rename': {
-        'args': {'file': [':string'], 'name': [':string']},
-        'doc': 'rename file at path using given new path name',
-        'returns': [':nothing'],
-        'module': 'Files',
-        'example': [
-            'rename "README.md" "READIT.md"\n; file renamed',
         ],
     },
     'rewind': {
@@ -524,25 +496,6 @@ _STUB_UPSTREAM_META = {
             'store? config\n; => true',
         ],
     },
-    'symlink': {
-        'args': {'file': [':string'], 'destination': [':string']},
-        'doc': 'create symbolic link of file to given destination',
-        'returns': [':nothing'],
-        'module': 'Files',
-        'example': [
-            'symlink relative "arturo/README.md" \n        "/Users/drkameleon/Desktop/gotoREADME.md"\n; creates a symbolic link to our readme file\n; in our desktop',
-            'symlink.hard relative "arturo/README.md" \n        "/Users/drkameleon/Desktop/gotoREADME.md"\n; hard-links (effectively copies) our readme file\n; to our desktop',
-        ],
-    },
-    'symlink?': {
-        'args': {'path': [':string']},
-        'doc': 'check if given path exists and corresponds to a symlink',
-        'returns': [':logical'],
-        'module': 'Files',
-        'example': [
-            'if symlink? "somefile" [ \n    print "symlink exists!" \n]',
-        ],
-    },
     'tell': {
         'args': {'iterator': [':object']},
         'doc': 'get the current byte offset of a seekable iterator',
@@ -632,6 +585,7 @@ def install(library: Library) -> None:
     # placeholders for not-yet-ported upstream modules (register nothing yet)
     from . import (colors, databases, events, sockets,
                    streams, tasks)  # noqa: F401
+    # `events` registers event/on/emit/off
 
     names = set(REGISTRY) | set(ARITY) | set(DECLARED_ARITY)
     for name in sorted(names):
@@ -787,7 +741,7 @@ def seq_of(v: V.Value) -> List[V.Value]:
     if k == "object":
         return list(v.data.values())
     if k == "range":
-        return [V.Integer(i) for i in range_values(v)]
+        return range_items(v)
     if k == "string":
         return [V.Char(c) for c in v.data]
     if k == "binary":
@@ -795,6 +749,13 @@ def seq_of(v: V.Value) -> List[V.Value]:
     if k == "null":
         return []
     fail(f"cannot use {k} as a collection")
+
+
+def range_items(v: V.Range) -> List[V.Value]:
+    """Materialise a range into values (char-aware)."""
+    if getattr(v, "char", False):
+        return [V.Char(chr(i)) for i in range_values(v)]
+    return [V.Integer(i) for i in range_values(v)]
 
 
 def range_values(v: V.Range) -> range:
@@ -846,7 +807,7 @@ _TYPE_ORDER = {
 }
 
 
-def _compare_versions(left: str, right: str) -> int:
+def compare_versions(left: str, right: str) -> int:
     """Compare dotted versions numerically, including pre-release suffixes."""
     import re
 
@@ -928,6 +889,29 @@ def compare(a: V.Value, b: V.Value, sensitive: bool = True, ev=None) -> int:
         if ev is not None:
             return object_compare(ev, a, b)
         return 0
+    if a.kind == "quantity" or b.kind == "quantity":
+        from ..quantities import quantity_compare
+        if a.kind == "quantity" and b.kind == "quantity":
+            return quantity_compare(a, b)
+        # a bare number against a quantity: upstream compares the quantity's
+        # numeric value with it, ignoring the unit (`compare 1`usd 1` -> 0,
+        # `compare 2`usd 1` -> 1)
+        q, num = (a, b) if a.kind == "quantity" else (b, a)
+        if not is_num(num):
+            return 0
+        qv = to_number(q.value) if hasattr(q.value, "kind") else q.value
+        nv = to_number(num)
+        c = (qv > nv) - (qv < nv)
+        return c if a.kind == "quantity" else -c
+    if a.kind == "complex" or b.kind == "complex":
+        if a.kind != b.kind:
+            return 0
+        # upstream compares the real part first, then the imaginary one
+        ra, ia = a.data.real, a.data.imag
+        rb, ib = b.data.real, b.data.imag
+        if ra != rb:
+            return (ra > rb) - (ra < rb)
+        return (ia > ib) - (ia < ib)
     if is_num(a) and is_num(b):
         x, y = to_number(a), to_number(b)
         return (x > y) - (x < y)
@@ -948,6 +932,12 @@ def compare(a: V.Value, b: V.Value, sensitive: bool = True, ev=None) -> int:
         return (x > y) - (x < y)
     if k == "char":
         return (a.data > b.data) - (a.data < b.data)
+    if k in ("literal", "word", "label", "pathliteral", "pathlabel", "symbolliteral"):
+        # literals compare by their textual name, like strings
+        x, y = a.data, b.data
+        if not sensitive:
+            x, y = x.lower(), y.lower()
+        return (x > y) - (x < y)
     if k == "logical":
         x = 1 if a.data is True else (0 if a.data is False else -1)
         y = 1 if b.data is True else (0 if b.data is False else -1)
@@ -963,10 +953,20 @@ def compare(a: V.Value, b: V.Value, sensitive: bool = True, ev=None) -> int:
             if c:
                 return c
         return (len(a.data) > len(b.data)) - (len(a.data) < len(b.data))
+    if k == "binary":
+        x, y = bytes(a.data), bytes(b.data)
+        return (x > y) - (x < y)
+    if k == "regex":
+        x, y = V.to_string(a), V.to_string(b)
+        return (x > y) - (x < y)
+    if k == "unit":
+        # upstream compares unit names lexicographically
+        x, y = a.data, b.data
+        return (x > y) - (x < y)
     if k == "date":
         return (a.data > b.data) - (a.data < b.data)
     if k == "version":
-        return _compare_versions(a.data, b.data)
+        return compare_versions(a.data, b.data)
     return 0
 
 
@@ -977,6 +977,24 @@ def equals(a: V.Value, b: V.Value) -> bool:
 # ---------------------------------------------------------------------------
 # Attribute helpers
 # ---------------------------------------------------------------------------
+def int_to_binary(n):
+    """Convert a Python int to bytes following upstream ``numberToBinary``.
+
+    minimal big-endian magnitude bytes with at least one byte for
+    non-negative values; two's-complement 8-byte big-endian for negatives
+    (upstream casts a 64-bit int); values exceeding int64 are rejected.
+    """
+    if n == 0:
+        return b"\x00"
+    if n < 0:
+        if n < -(1 << 63):
+            fail("cannot convert big integer values to binary", "Conversion Error")
+        return n.to_bytes(8, "big", signed=True)
+    if n.bit_length() > 64:
+        fail("cannot convert big integer values to binary", "Conversion Error")
+    return n.to_bytes((n.bit_length() + 7) // 8, "big", signed=False)
+
+
 def inplace(ev, arg):
     """Resolve a literal/path-literal argument to ``(value, setter)``.
 
@@ -985,7 +1003,13 @@ def inplace(ev, arg):
     copy (``y: sort xs`` leaves ``xs`` untouched).
     """
     cls = arg.__class__
-    if cls is V.Literal or cls is V.PathLiteral:
+    if cls is V.Literal:
+        # the hot in-place case (``inc 'a`` etc.): one closure instead of
+        # two, no intermediate ``(getter, setter)`` tuple plumbing
+        name = arg.data
+        ctx = ev.ctx
+        return ctx.get(name), (lambda v, _n=name: ctx.set(_n, v))
+    if cls is V.PathLiteral:
         getter, setter = ev.inplace_target(arg)
         return getter(), setter
     if (cls is V.Block or cls is V.Inline or cls is V.Dictionary
@@ -1047,7 +1071,7 @@ def _aggregate(ev, args, fn, identity=None):
     elif values.kind == "dictionary":
         items = list(values.data.values())
     elif values.kind == "range":
-        items = [V.Integer(i) for i in range_values(values)]
+        items = range_items(values)
     else:
         items = [values]
     if not items:

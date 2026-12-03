@@ -1,0 +1,92 @@
+"""Language charsets for locale-aware sorting (``sort.as: <lang>``).
+
+Transcribed from upstream ``src/helpers/charsets.nim`` (ISO 639-1 codes):
+the dictionary index of each language, the extra characters that belong to
+the language but not to its index, and its di-/tri-graphs (``%`` marks a
+graph position inside the index).
+"""
+from __future__ import annotations
+
+CHARSETS = {
+    'af': 'abcdefghijklmnopqrstuvwxyz',
+    'be': 'абвгдеёжзійклмнопрстуўфхцчшыьэюя',
+    'bg': 'абвгдежзийклмнопрстуфхцчшщъьюя',
+    'ca': 'abcdefghijklmnopqrstuvwxyz',
+    'cs': 'aábcčdďeéěfgh%iíjklmnňoópqrřsštťuúůvwxyýzž',
+    'da': 'abcdefghijklmnopqrstuvwxyzæøå',
+    'de': 'abcedfghijklmnopqrstuvwxyz',
+    'el': 'αβγδεζηθικλμνξοπρστυφχψω',
+    'en': 'abcdefghijklmnopqrstuvwxyz',
+    'eo': 'abcĉdefgĝhĥijĵklmnoprsŝtuŭvz',
+    'es': 'abcdefghijklmnñopqrstuvwxyz',
+    'et': 'abcdefghijklmnopqrsšzžtuvwõäöüxy',
+    'eu': 'abcdefghijklmnñopqrstuvwxyz',
+    'fi': 'abcdefghijklmnopqrstuvwxyzåäö',
+    'fo': 'aábdðefghiíjklmnoóprstuúvxyýæø',
+    'fr': 'abcdefghijklmnopqrstuvwxyz',
+    'ga': 'abcdefghijklmnopqrstuvwxyz',
+    'gd': 'abcdefghilmnoprstu',
+    'hr': 'abcčćd%đefghijkl%m%n%oprsštuvzž',
+    'hu': 'aábc%d%%eéfg%hiíjkl%mn%oóöőpqrs%t%uúüűvwxyz%',
+    'hy': 'աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆուև',
+    'id': 'abcdefghijklmnopqrstuvwxyz',
+    'ig': 'abɓcdɗeǝẹfghiịjkƙlmnoọprsṣtuụvwyz',
+    'is': 'aábdðeéfghiíjklmnoóprstuúvxyýþæö',
+    'it': 'abcdefghilmnopqrstuvz',
+    'ka': 'აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ',
+    'la': 'abcdefghijklmnopqrstuvwxyz',
+    'lb': 'abcdefghijklmnopqrstuvwxyzäëé',
+    'lt': 'aąbcčdeęėfghiįyjklmnoprsštuųūvzž',
+    'lv': 'aābcčdeēfgģhiījkķlļmnņoprsštuūvzž',
+    'mi': 'aeghikmnoprtuw%%',
+    'mk': 'абвгдѓежзѕијклљмнњопрстќуфхцчџш',
+    'ms': 'abcdefghijklmnopqrstuvwxyz',
+    'mt': 'abċdefġg%hħi%jklmnopqrstuvwxżz',
+    'nl': 'abcdefghijklmnopqrstuvwxyz',
+    'no': 'abcdefghijklmnopqrstuvwxyzæøå',
+    'pl': 'aąbcćdeęfghijklłmnńoópqrsśtuvwxyzźż',
+    'pt': 'abcdefghijklmnopqrstuvwxyz',
+    'ro': 'aăâbcdefghiîjklmnopqrsștțuvwxyz',
+    'ru': 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя',
+    'sk': 'aáäbcčdď%%eéfgh%iíjklĺľmnňoóôpqrŕsštťuúvwxyýzž',
+    'sl': 'abcčdefghijklmnoprsštuvzž',
+    'sq': 'abcçd%eëfg%hijkl%mn%opqr%s%t%uvx%yz%',
+    'sr': 'абвгдђежзијклљмнњопрстћуфхцчџш',
+    'sv': 'abcdefghijklmnopqrstuvwxyzåäö',
+    'sw': 'abcdefghijklmnoprstuvwyz',
+    'tl': 'abcdefghijklmnñ%opqrstuvwxyz',
+    'tr': 'abcçdefgğhıijklmnoöprsştuüvyz',
+    'uk': 'абвгґдеєжзиіїйклмнопрстуфхцчшщьюя',
+    'vi': 'aăâbcdđeêghiklmnoôơprtuưvxy',
+}
+
+EXTRAS = {
+    'af': 'áäéèêëíîïóôöúûüý',
+    'ca': 'àéèçíïóòúü',
+    'de': 'äöüß',
+    'el': 'άέίόύϊϋΐΰ',
+    'es': 'áéíóúü',
+    'eu': 'ç',
+    'fo': 'ö',
+    'fr': 'àâæçéèêëîïôœùûüÿ',
+    'ga': 'áḃċḋéḟġíṁóṗṡṫú',
+    'gd': 'àèìòù',
+    'ig': 'áàâéèêíìîóòȏúùû',
+    'it': 'àéèíìîóòúù',
+    'pt': 'áàâãäçéêëíïóõöúü',
+    'ru': 'а́е́и́о́у́э́',
+    'sl': 'áȃȁćđéèȇẹ́ẹ̑ȅíȋȉóȏọ́ọ̑ȍqŕȓúȗȕwxy',
+    'vi': 'áắấàằầảẳẩãẵẫạặậéếèềẻểẽễẹệíìỉĩịóốớòồờỏổởõỗỡọộợúứùừủửũữụựýỳỷỹỵ',
+}
+
+NGRAPHS = {
+    'cs': 'ch',
+    'hr': 'dž,lj,nj',
+    'hu': 'cs,dz,dzs,gy,ly,ny,sz,ty,zs',
+    'mi': 'ng,wh',
+    'mt': 'għ,ie',
+    'sk': 'dz,dž,ch',
+    'sq': 'dh,gj,ll,nj,rr,sh,th,xh,zh',
+    'tl': 'ng',
+    'vi': 'gi,kh,ng,nh,ph,qu,th,tr',
+}

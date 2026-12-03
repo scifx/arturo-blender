@@ -21,6 +21,7 @@ rm -rf "$DEST"; mkdir -p "$DEST"
 cp -r "$TMP/pyart/arturo" "$DEST/"
 find "$DEST" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 
+
 P="$ROOT/addon/arturo_blender/vendor/PROVENANCE.md"
 python3 - "$P" "$REF" "$SHA" "$DATE" <<'PY'
 import re, sys

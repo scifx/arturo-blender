@@ -102,7 +102,7 @@ for p in me.polygons:
 
 invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
 sel_n = invoke("mesh.selected", {"object": "Cube"}, {"kind": "faces"})["count"]
-invoke("mesh.extrude", {"object": "Cube", "offset": 0.5}, {})
+invoke("mesh.extrude", {"objects": "Cube", "offset": 0.5}, {})
 me = ob.data
 
 check("UV 层还在", len(me.uv_layers) == 2, f"{len(me.uv_layers)}")
@@ -158,7 +158,7 @@ print("\n[内插]")
 ob, me = build()
 n_before = len({p.material_index for p in me.polygons})
 invoke("mesh.selectAll", {"object": "Cube"}, {"kind": "faces"})
-invoke("mesh.inset", {"object": "Cube", "thickness": 0.2}, {})
+invoke("mesh.inset", {"objects": "Cube", "thickness": 0.2}, {})
 me = ob.data
 check("UV 层还在", len(me.uv_layers) == 2)
 check("两种材质都还在用",
@@ -234,7 +234,7 @@ bpy.context.collection.objects.link(ob2)
 check("起手确实有那条松散边",
       any(tuple(sorted(e.vertices)) == (4, 5) for e in me2.edges))
 invoke("mesh.selectAll", {"object": "有松散边"}, {"kind": "faces"})
-invoke("mesh.extrude", {"object": "有松散边", "offset": 0.5}, {})
+invoke("mesh.extrude", {"objects": "有松散边", "offset": 0.5}, {})
 me2 = ob2.data
 has_loose = any(tuple(sorted(e.vertices)) == (4, 5) for e in me2.edges)
 check("挤出之后那条松散边还在", has_loose,

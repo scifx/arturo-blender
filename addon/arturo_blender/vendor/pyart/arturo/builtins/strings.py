@@ -29,10 +29,22 @@ def _str(value: V.Value) -> str:
         attrs={})
 @impl("upper")
 def _upper(ev, args):
-    value = args[0]
+    raw = args[0]
+    setter = None
+    if isinstance(raw, (V.Literal, V.PathLiteral)):
+        value, setter = inplace(ev, raw)
+    else:
+        value = raw
     if value.kind == "char":
-        return V.Char(value.data.upper())
-    return V.String(_str(value).upper())
+        result = V.Char(value.data.upper())
+    else:
+        result = V.String(_str(value).upper())
+    # in-place form: the string is edited in place and nothing is returned
+    # (upstream ``ensureInPlaceAny`` + ``commitInPlaceAny``)
+    if setter is not None:
+        setter(result)
+        return V.NOTHING
+    return result
 
 
 @pymeta(args={"string": [":char", ":string", ":literal", ":pathliteral"]}, returns=[":char", ":string", ":nothing"],
@@ -45,10 +57,20 @@ def _upper(ev, args):
         attrs={})
 @impl("lower")
 def _lower(ev, args):
-    value = args[0]
+    raw = args[0]
+    setter = None
+    if isinstance(raw, (V.Literal, V.PathLiteral)):
+        value, setter = inplace(ev, raw)
+    else:
+        value = raw
     if value.kind == "char":
-        return V.Char(value.data.lower())
-    return V.String(_str(value).lower())
+        result = V.Char(value.data.lower())
+    else:
+        result = V.String(_str(value).lower())
+    if setter is not None:
+        setter(result)
+        return V.NOTHING
+    return result
 
 
 @pymeta(args={"string": [":char", ":string", ":literal", ":pathliteral"]}, returns=[":char", ":string", ":nothing"],
@@ -280,7 +302,17 @@ def _join(ev, args):
         else:
             sep = ""
         items = value.data if value.kind in ("block", "inline") else list(seq_of(value))
-        result = V.String(sep.join(_str(x) for x in items))
+        if items and all(isinstance(x, V.Binary) for x in items):
+            # upstream Strings.nim: all-binary collections join into a :binary
+            joined = b""
+            sep_bytes = sep.encode("utf-8")
+            for index, item in enumerate(items):
+                if index > 0 and sep_bytes:
+                    joined += sep_bytes
+                joined += bytes(item.data)
+            result = V.Binary(joined)
+        else:
+            result = V.String(sep.join(_str(x) for x in items))
     if setter is not None:
         setter(result)
         return V.NOTHING
@@ -997,7 +1029,12 @@ def _render_expr(ev, code: str) -> str:
         raise
     if not pushed:
         return ""
-    return V.print_str(pushed[-1])
+    value = pushed[-1]
+    # upstream interpolates with `$`(Value): a block keeps its brackets
+    # (`|[1 2 3]|`), which is `block_item_str`, not `print`'s flattening
+    if value.kind in ("block", "inline"):
+        return V.block_item_str(value)
+    return V.print_str(value)
 
 
 @pyword(name="string")
