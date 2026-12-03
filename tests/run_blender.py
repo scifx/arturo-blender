@@ -88,6 +88,13 @@ def main() -> int:
         ("04-动画与渲染.art", "zh-Hans"),
         ("05-事件触发.art", "zh-Hans"),
         ("06-workflow.en.art", "en"),
+        ("07-批量.art", "zh-Hans"),
+        ("08-物理.art", "zh-Hans"),
+        # 09-12 要真的解算物理，替身 bpy 跑不了，只在真机这一关出现
+        ("09-落体.art", "zh-Hans"),
+        ("10-斜坡.art", "zh-Hans"),
+        ("11-约束.art", "zh-Hans"),
+        ("12-免碰撞.art", "zh-Hans"),
     ]
 
     for name, locale in examples:

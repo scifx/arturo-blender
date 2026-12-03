@@ -42,6 +42,8 @@ echo "════════════════════════�
 run "离线端到端（替身 bpy）"        python3 tests/run_offline.py
 run "运行时行为（替身 bpy）"        python3 tests/run_embedded.py
 run "词表体检"                     python3 tools/check_vocab.py
+run "属性语义一致性"               bash tests/arturo/run_attr_parity.sh
+run "ensure 断言可靠性"          bash tests/arturo/ensure_parity.sh
 
 for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
   [ -z "$BIN" ] && continue
@@ -52,6 +54,7 @@ for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
   echo "──── 真机 Blender ${VER:-?} ────"
   run "  示例端到端"    "$BIN" -b --factory-startup --python tests/run_blender.py
   run "  逐操作覆盖"    "$BIN" -b --factory-startup --python tests/run_blender_ops.py
+  run "  网格数据保全"  "$BIN" -b --factory-startup --python tests/run_blender_mesh_data.py
   run "  运行时行为"    "$BIN" -b --factory-startup --python tests/run_embedded.py
   run "  插件安装/卸载" "$BIN" -b --factory-startup --python tests/run_blender_addon.py
   # 界面关卡：后台模式走的是阻塞分支，模态/信息面板那条路一行都跑不到。

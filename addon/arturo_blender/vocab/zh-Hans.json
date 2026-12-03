@@ -41,6 +41,7 @@
     "location": "位置",
     "rotation": "旋转",
     "scale": "缩放",
+    "worldLocation": "世界位置",
     "parent": "父物体",
     "mesh": "网格",
     "materials": "材质表",
@@ -120,7 +121,22 @@
     "linked": "关联复制",
     "collection": "集合",
     "children": "子物体表",
-    "active": "活动"
+    "active": "活动",
+    "previous": "原名",
+    "constraint": "约束名",
+    "constraints": "约束数",
+    "target": "目标",
+    "influence": "影响",
+    "rigidBody": "刚体",
+    "mass": "质量",
+    "shape": "形状",
+    "a": "甲",
+    "b": "乙",
+    "speed": "倍速",
+    "substeps": "子步数",
+    "iterations": "迭代",
+    "cutter": "切割物体",
+    "mode": "方式"
   },
   "errors": {
     "no_object": "找不到物体：{name}",
@@ -157,8 +173,8 @@
     "index": "编号",
     "indices": "编号表",
     "position": "坐标",
-    "min": "下角",
-    "max": "上角",
+    "min": "最小",
+    "max": "最大",
     "direction": "方向",
     "tolerance": "容差",
     "thickness": "厚度",
@@ -188,7 +204,7 @@
     "verts": "点表",
     "edges": "边表",
     "frame": "帧",
-    "start": "起始帧",
+    "start": "起始编号",
     "end": "结束帧",
     "fps": "帧率",
     "path": "路径",
@@ -214,6 +230,7 @@
     "data": "数据",
     "mode": "方式",
     "move": "移出原集合",
+    "placeholder": "占位",
     "linked": "关联复制",
     "keepTransform": "保持变换",
     "parent": "父级",
@@ -228,7 +245,31 @@
     "invert": "反选",
     "none": "全不选",
     "write": "写盘",
-    "options": "选项"
+    "options": "选项",
+    "objects": "物体集",
+    "pattern": "名字",
+    "recursive": "递归",
+    "viewport": "视图",
+    "render": "渲染",
+    "select": "选取",
+    "new": "新建",
+    "influence": "影响",
+    "pairs": "对表",
+    "passive": "被动",
+    "mass": "质量",
+    "shape": "形状",
+    "friction": "摩擦",
+    "bounce": "弹性",
+    "margin": "边距",
+    "breaking": "断裂",
+    "disableCollisions": "免碰撞",
+    "speed": "倍速",
+    "substeps": "子步数",
+    "iterations": "迭代",
+    "cutter": "切割物体",
+    "solver": "求解器",
+    "apply": "立即应用",
+    "hide": "隐藏切割物体"
   },
   "paramDocs": {},
   "ops": {
@@ -268,6 +309,113 @@
     "scene.objects": {
       "word": "列出物体",
       "doc": "列出场景里的物体"
+    },
+    "object.selected": {
+      "word": "选中的",
+      "doc": "此刻在视图里被选中的那些物体",
+      "example": [
+        "选中的 | 隐藏"
+      ]
+    },
+    "object.find": {
+      "word": "找物体",
+      "doc": "按名字通配找出一批物体",
+      "example": [
+        "找物体 \"shard*\"",
+        "找物体 \"*\" .类型: \"MESH\""
+      ]
+    },
+    "collection.objects": {
+      "word": "集合内",
+      "doc": "列出某个集合里的物体",
+      "example": [
+        "集合内 \"建筑\" .递归"
+      ]
+    },
+    "object.hide": {
+      "word": "隐藏",
+      "doc": "藏起来。不写属性就只藏视图",
+      "example": [
+        "隐藏 柱子",
+        "找物体 \"辅助*\" | 隐藏 .渲染 .选取"
+      ]
+    },
+    "object.show": {
+      "word": "显示",
+      "doc": "放出来。不写属性就只管视图",
+      "example": [
+        "显示 柱子"
+      ]
+    },
+    "constraint.add": {
+      "word": "加约束",
+      "doc": "给物体加一条约束（29 种类型通用）",
+      "example": [
+        "加约束 柱子 \"TRACK_TO\" .目标: 摄像机"
+      ]
+    },
+    "constraint.list": {
+      "word": "列约束",
+      "doc": "列出物体身上的约束"
+    },
+    "constraint.clear": {
+      "word": "清约束",
+      "doc": "清掉物体身上的约束",
+      "example": [
+        "清约束 柱子 .类型: \"TRACK_TO\""
+      ]
+    },
+    "object.pairNearby": {
+      "word": "就近配对",
+      "doc": "把挨得近的物体两两配对，只查不改",
+      "example": [
+        "就近配对 碎块 0.35"
+      ]
+    },
+    "rigidbody.set": {
+      "word": "设刚体",
+      "doc": "给物体装上刚体",
+      "example": [
+        "设刚体 碎块 .质量: 2.0",
+        "找物体 \"ground*\" | 设刚体 .被动 .形状: \"网格\""
+      ]
+    },
+    "rigidbody.clear": {
+      "word": "去刚体",
+      "doc": "卸掉刚体"
+    },
+    "rigidbody.constrain": {
+      "word": "刚体约束",
+      "doc": "按对表建刚体约束",
+      "example": [
+        "就近配对 碎块 0.35 | 刚体约束 .断裂: 20.0"
+      ]
+    },
+    "rigidbody.world": {
+      "word": "刚体世界",
+      "doc": "读取/调整刚体世界的设置",
+      "example": [
+        "刚体世界 .子步数: 20"
+      ]
+    },
+    "mesh.selectByArea": {
+      "word": "按面积选面",
+      "doc": "挑出大于/小于某个面积的那些面",
+      "example": [
+        "按面积选面 板 .最大: 0.01"
+      ]
+    },
+    "mesh.selectLinked": {
+      "word": "选相连",
+      "doc": "把当前选区扩散到连通的整座岛"
+    },
+    "modifier.boolean": {
+      "word": "布尔",
+      "doc": "布尔运算，省掉那个参数字典",
+      "example": [
+        "布尔 墙 窗洞",
+        "找物体 \"墙*\" | 布尔 窗洞 .方式: \"交集\""
+      ]
     },
     "object.get": {
       "word": "查看物体",

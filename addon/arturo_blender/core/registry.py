@@ -37,6 +37,7 @@ TYPE_TO_ART = {
     "block": ":block",
     "dict": ":dictionary",
     "object": ":string :dictionary",
+    "objects": ":string :dictionary :block",
     "any": ":any",
     "function": ":function",
     "null": ":null",
@@ -56,6 +57,7 @@ TYPE_TO_ART_OPT = {
     "block": ":block",
     "dict": ":dictionary",
     "object": ":string :dictionary",
+    "objects": ":string :dictionary :block",
     "any": ":any",
 }
 
@@ -256,8 +258,10 @@ def coerce(value: Any, ptype: str, pname: str, op_id: str) -> Any:
         elif ptype == "dict":
             if isinstance(value, dict):
                 return value
-        elif ptype == "object":
-            return value  # 由 resolve_object 处理
+        elif ptype in ("object", "objects"):
+            # 由 resolve_object / resolve_objects 处理。
+            # `objects` 收「一个或一堆」：名字、字典、或它们的列表。
+            return value
         else:  # any
             return value
     except (TypeError, ValueError):

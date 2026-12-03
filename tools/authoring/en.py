@@ -8,6 +8,33 @@ OPS = {
  "sys.undoPush": ("undoPoint", "Push an undo step"),
  "scene.info": ("sceneInfo", "Frame range, engine, resolution, object count"),
  "scene.objects": ("listObjects", "List the objects in the scene"),
+
+ # ---- object sets ----
+ "object.selected":    ("selectedObjects", "Objects currently selected in the view"),
+ "object.find":        ("findObjects", "Find objects by name pattern",
+                        'findObjects "shard*"'),
+ "collection.objects": ("collectionObjects", "List objects in a collection"),
+ "object.hide":        ("hideObjects", "Hide objects; no attribute = viewport only"),
+ "object.show":        ("showObjects", "Unhide objects"),
+
+ # ---- constraints ----
+ "constraint.add":     ("addConstraint", "Add a constraint (all 29 types)"),
+ "constraint.list":    ("listConstraints", "List constraints on objects"),
+ "constraint.clear":   ("clearConstraints", "Remove constraints"),
+ "object.pairNearby":  ("pairNearby", "Pair up objects that sit close together"),
+
+ # ---- rigid body ----
+ "rigidbody.set":      ("setRigidBody", "Give objects a rigid body"),
+ "rigidbody.clear":    ("clearRigidBody", "Strip the rigid body"),
+ "rigidbody.constrain": ("rigidBodyConstraint", "Build rigid body constraints from pairs"),
+ "rigidbody.world":    ("rigidBodyWorld", "Read/adjust rigid body world settings"),
+
+ # ---- mesh selection ----
+ "mesh.selectByArea":  ("selectByArea", "Select faces by area"),
+ "mesh.selectLinked":  ("selectLinked", "Grow selection to connected islands"),
+
+ # ---- boolean ----
+ "modifier.boolean":   ("boolean", "Boolean op without the settings dictionary"),
  "object.get": ("objectInfo", "Read an object: location, materials, modifiers"),
  "object.delete": ("deleteObject", "Delete an object"),
  "object.rename": ("renameObject", "Rename an object"),

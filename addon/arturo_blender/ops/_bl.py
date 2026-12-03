@@ -6,6 +6,7 @@ ops 模块就能写得像业务描述。也让离线测试只需要替身 bpy �
 
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Sequence
 
 from ..core.meshkernel import derive_edges
@@ -54,6 +55,49 @@ def resolve_object(ref: Any, required: bool = True):
     return ob
 
 
+def resolve_objects(ref: Any, required: bool = True) -> list:
+    """把「一个或一堆物体」统一成物体列表 —— 所有批量词的入口。
+
+    接受物体名、上一步返回的字典、以及它们的（可嵌套）列表。
+    **单个物体只是 N=1 的特例**，所以 `隐藏 "柱子"` 和
+    `隐藏 (找物体 #[类型:"MESH"])` 走的是同一个词。
+
+    按名字去重并保持原顺序：同一个物体在集合里出现两次，只处理一次。
+    """
+    if ref is None:
+        if required:
+            raise OpError("no_object", name="(null)")
+        return []
+    items = list(ref) if isinstance(ref, (list, tuple)) else [ref]
+    out: list = []
+    seen: set[str] = set()
+    for item in items:
+        if isinstance(item, (list, tuple)):
+            found = resolve_objects(item, required=required)
+        else:
+            ob = resolve_object(item, required=required)
+            found = [ob] if ob is not None else []
+        for ob in found:
+            if ob.name not in seen:
+                seen.add(ob.name)
+                out.append(ob)
+    if required and not out:
+        raise OpError("no_object", name="(empty)")
+    return out
+
+
+def shaped(ref: Any, results: list):
+    """输入什么形状，就还什么形状。
+
+    给一个物体 → 还一个字典；给一个列表 → 还一个列表。
+    这样 `改名 柱子 "主柱"` 还能照常 `\\名称` 取字段，而
+    `找物体 ... | 改名 ...` 拿到的是能继续 `|` 下去的集合。
+    """
+    if isinstance(ref, (list, tuple)):
+        return results
+    return results[0] if results else {}
+
+
 def mesh_of(ob):
     data = getattr(ob, "data", None)
     if data is None or not hasattr(data, "vertices"):
@@ -61,12 +105,28 @@ def mesh_of(ob):
     return data
 
 
+def _world_xyz(ob):
+    """世界坐标。刚体 / 父子关系 / 约束的结果都落在 matrix_world 上。"""
+    mw = getattr(ob, "matrix_world", None)
+    if mw is None:
+        return ob.location
+    return getattr(mw, "translation", None) or ob.location
+
+
 def obj_info(ob, with_mesh: bool = True) -> dict:
     info: dict[str, Any] = {
         "name": ob.name,
         "type": getattr(ob, "type", "OBJECT"),
         "location": [round(float(v), 6) for v in ob.location],
-        "rotation": [round(float(v), 6) for v in getattr(ob, "rotation_euler", (0, 0, 0))],
+        # 刚体解算的结果**只写进 matrix_world，不回写 location** ——
+        # 只读 location 的话，物理跑完了也看不出任何变化（箱子落了地，
+        # 「位置」还停在出发点）。所以额外给一个世界坐标。
+        # 没有父物体、没有物理时，这俩值相同。
+        "worldLocation": [round(float(v), 6) for v in _world_xyz(ob)],
+        # 输入一律按**度**（各处 math.radians），读出来也必须是度，
+        # 否则 `旋转 物体 (查看物体 物体)\旋转` 这种往返会得到垃圾。
+        "rotation": [round(math.degrees(float(v)), 6)
+                     for v in getattr(ob, "rotation_euler", (0, 0, 0))],
         "scale": [round(float(v), 6) for v in ob.scale],
         "parent": getattr(getattr(ob, "parent", None), "name", None),
     }
@@ -103,23 +163,312 @@ def read_mesh(ob):
     return verts, edges, faces
 
 
-def write_mesh(ob, verts, edges, faces, keep_materials: bool = True):
+# ------------------------------------------------------- 网格数据保全
+#: 网格的骨架本身，由 from_pydata 重建，不能也不该照抄。
+_STRUCTURAL_ATTRS = {"position", ".edge_verts", ".corner_vert", ".corner_edge"}
+#: 这两个走 polygon API 单独处理（替身 bpy 里没有 attributes 集合）。
+_ATTRS_HANDLED_ELSEWHERE = {"material_index", "sharp_face"}
+
+
+def _attr_field(datum) -> str:
+    """属性值挂在 .value / .vector / .color 哪个字段上。"""
+    for f in ("value", "vector", "color"):
+        if hasattr(datum, f):
+            return f
+    return ""
+
+
+def _face_key(face) -> tuple:
+    return tuple(sorted(int(i) for i in face))
+
+
+def _edge_key(a, b) -> tuple:
+    a, b = int(a), int(b)
+    return (a, b) if a < b else (b, a)
+
+
+def _topology_same(me, verts, faces) -> bool:
+    """新旧拓扑一模一样？是的话根本不用重建网格。"""
+    if len(verts) != len(me.vertices) or len(faces) != len(me.polygons):
+        return False
+    for p, f in zip(me.polygons, faces):
+        if tuple(int(i) for i in p.vertices) != tuple(int(i) for i in f):
+            return False
+    return True
+
+
+def _snapshot_mesh(ob, me) -> dict:
+    """把 clear_geometry() 会抹掉的一切先抄下来。
+
+    `from_pydata` 只会重建点线面；UV、颜色属性、顶点组、尖锐边、缝合边、
+    逐面材质、自定义属性、形态键 —— 一个都不会回来。所以得自己存自己恢复。
+    """
+    snap: dict = {
+        "faces": [tuple(int(i) for i in p.vertices) for p in me.polygons],
+        "smooth": [bool(getattr(p, "use_smooth", False)) for p in me.polygons],
+        "mat_idx": [int(getattr(p, "material_index", 0)) for p in me.polygons],
+        "edges": [_edge_key(*e.vertices) for e in me.edges],
+        "nverts": len(me.vertices),
+        "coords": [tuple(v.co) for v in me.vertices],
+        "attrs": [], "vgroups": {}, "props": {}, "shape_keys": [],
+        "vg_names": [],
+    }
+
+    # 通用属性（UV / 颜色 / 自定义属性层 / sharp_edge / uv_seam …）
+    for a in list(getattr(me, "attributes", None) or ()):
+        if a.name in _STRUCTURAL_ATTRS or a.name in _ATTRS_HANDLED_ELSEWHERE:
+            continue
+        try:
+            data = list(a.data)
+            fld = _attr_field(data[0]) if data else ""
+            if not fld:
+                continue
+            vals = []
+            for d in data:
+                v = getattr(d, fld)
+                vals.append(tuple(v) if hasattr(v, "__len__") else v)
+            snap["attrs"].append({"name": a.name, "domain": a.domain,
+                                  "type": a.data_type, "field": fld, "vals": vals})
+        except Exception:  # noqa: BLE001 —— 单个属性抄不下来，不该连累整次写回
+            continue
+
+    # 顶点组：Blender 4.x 起组本身也挂在网格数据上，clear_geometry() 会一起抹掉。
+    # 按**名字**存，别存索引 —— 重建之后索引未必还是原来那个。
+    vgs = getattr(ob, "vertex_groups", None) or ()
+    gname_of = {int(g.index): g.name for g in vgs}
+    snap["vg_names"] = [g.name for g in vgs]
+    for v in me.vertices:
+        gs = [(gname_of.get(int(g.group), ""), float(g.weight))
+              for g in getattr(v, "groups", ()) or ()]
+        gs = [(n, w) for n, w in gs if n]
+        if gs:
+            snap["vgroups"][v.index] = gs
+
+    # 网格数据块上的自定义属性
+    try:
+        snap["props"] = {k: me[k] for k in me.keys() if not k.startswith("_")}
+    except Exception:  # noqa: BLE001
+        pass
+
+    keys = getattr(me, "shape_keys", None)
+    for kb in (getattr(keys, "key_blocks", None) or ()):
+        try:
+            snap["shape_keys"].append({"name": kb.name, "value": float(kb.value),
+                                       "co": [tuple(d.co) for d in kb.data]})
+        except Exception:  # noqa: BLE001
+            continue
+    return snap
+
+
+def _restore_mesh(ob, me, snap: dict, faces, prov: dict | None = None) -> None:
+    """按索引 / 顶点元组把快照里的数据贴回新网格。
+
+    顶点：网格内核保证原顶点索引是稳定前缀（新点一律追加），所以直接按下标对。
+    面　：按「顶点集合」反查原来是哪张面 —— 没动过的面能精确对上。
+    边　：按顶点对反查。
+    角　：面对上了、角数也一致，就按角的先后顺序对。
+    """
+    nverts_old = snap["nverts"]
+    nfaces_new = len(faces)
+    prov = prov or {}
+
+    # ---- 面：新下标 → 原下标
+    face_src = list(prov.get("faces") or ())
+    if len(face_src) != nfaces_new:
+        # 内核没给来源表，退而求其次：按顶点集合反查。没动过的面能对上，
+        # 整张都由新点构成的面（比如全选挤出的顶盖）对不上，只能认了。
+        old_by_key: dict[tuple, int] = {}
+        for i, f in enumerate(snap["faces"]):
+            old_by_key.setdefault(_face_key(f), i)
+        face_src = [old_by_key.get(_face_key(f), -1) for f in faces]
+
+    # ---- 点：新下标 → 原下标
+    vert_src = list(prov.get("verts") or ())
+    if len(vert_src) != len(me.vertices):
+        # 没有来源表时只敢认「原索引是稳定前缀」这一种情况。
+        # compact() 之类会重编号，硬按下标贴会把数据贴到别的点上 ——
+        # 那比丢掉还糟，所以宁可不贴。
+        if snap.get("coords_stable"):
+            vert_src = [i if i < nverts_old else -1
+                        for i in range(len(me.vertices))]
+        else:
+            vert_src = [-1] * len(me.vertices)
+
+    for j, src in enumerate(face_src):
+        if src < 0 or j >= len(me.polygons):
+            continue
+        p = me.polygons[j]
+        try:
+            p.use_smooth = snap["smooth"][src]
+            p.material_index = snap["mat_idx"][src]
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- 边：顶点对 → 原下标
+    edge_src: dict[int, int] = {}
+    old_edge_at = {k: i for i, k in enumerate(snap["edges"])}
+    for i, e in enumerate(me.edges):
+        src = old_edge_at.get(_edge_key(*e.vertices))
+        if src is not None:
+            edge_src[i] = src
+
+    # ---- 角：新角下标 → 原角下标
+    corner_src: dict[int, int] = {}
+    old_loop_start: list[int] = []
+    pos = 0
+    for f in snap["faces"]:
+        old_loop_start.append(pos)
+        pos += len(f)
+    for j, src in enumerate(face_src):
+        if src < 0 or j >= len(me.polygons):
+            continue
+        old_face = snap["faces"][src]
+        # 新面的顶点先翻回「原来是哪个点」再比。挤出的顶盖整张都是新点，
+        # 不翻译的话永远对不上，UV 就白白丢了。
+        new_face = tuple(vert_src[v] if 0 <= v < len(vert_src) else -1
+                         for v in faces[j])
+        if len(old_face) != len(new_face) or -1 in new_face:
+            continue
+        try:
+            rot = old_face.index(new_face[0])
+        except ValueError:
+            continue
+        if tuple(old_face[(rot + k) % len(old_face)]
+                 for k in range(len(old_face))) != new_face:
+            continue  # 不是简单旋转，角对不上就别硬贴
+        start = getattr(me.polygons[j], "loop_start", None)
+        if start is None:
+            continue
+        for k in range(len(new_face)):
+            corner_src[start + k] = old_loop_start[src] + (rot + k) % len(old_face)
+
+    index_map = {
+        "POINT": lambda i: vert_src[i] if i < len(vert_src) else -1,
+        "FACE": lambda i: face_src[i] if i < nfaces_new else -1,
+        "EDGE": lambda i: edge_src.get(i, -1),
+        "CORNER": lambda i: corner_src.get(i, -1),
+    }
+
+    # ---- 通用属性
+    attrs = getattr(me, "attributes", None)
+    for spec in snap["attrs"]:
+        pick = index_map.get(spec["domain"])
+        if pick is None or attrs is None:
+            continue
+        try:
+            a = attrs.get(spec["name"])
+            if a is None:
+                a = attrs.new(name=spec["name"], type=spec["type"],
+                              domain=spec["domain"])
+            vals, fld = spec["vals"], spec["field"]
+            for i, d in enumerate(a.data):
+                src = pick(i)
+                if 0 <= src < len(vals):
+                    setattr(d, fld, vals[src])
+        except Exception:  # noqa: BLE001
+            continue
+
+    # ---- 顶点组：组本身（4.x 起挂在网格数据上）和权重都要恢复
+    vgs = getattr(ob, "vertex_groups", None)
+    if vgs is not None and snap["vg_names"]:
+        have = {g.name for g in vgs}
+        for nm in snap["vg_names"]:
+            if nm not in have:
+                try:
+                    vgs.new(name=nm)
+                except Exception:  # noqa: BLE001
+                    pass
+        by_name = {g.name: g for g in vgs}
+        for new_i, old_i in enumerate(vert_src):
+            if old_i < 0:
+                continue
+            for gname, w in snap["vgroups"].get(old_i, ()):  # noqa: B007
+                g = by_name.get(gname)
+                if g is None:
+                    continue
+                try:
+                    g.add([new_i], w, "REPLACE")
+                except Exception:  # noqa: BLE001
+                    continue
+
+    # ---- 数据块自定义属性
+    for k, v in (snap["props"] or {}).items():
+        try:
+            me[k] = v
+        except Exception:  # noqa: BLE001
+            continue
+
+    # ---- 形态键：点数对不上的部分只能放弃，能救的前缀要救回来
+    for spec in snap["shape_keys"]:
+        try:
+            keys = getattr(me, "shape_keys", None)
+            kb = None
+            if keys is not None:
+                kb = keys.key_blocks.get(spec["name"])
+            if kb is None:
+                kb = ob.shape_key_add(name=spec["name"], from_mix=False)
+                kb.value = spec["value"]
+            co = spec["co"]
+            for new_i, old_i in enumerate(vert_src):
+                if 0 <= old_i < len(co) and new_i < len(kb.data):
+                    kb.data[new_i].co = co[old_i]
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def write_mesh(ob, verts, edges, faces, keep_materials: bool = True,
+               prov: dict | None = None):
+    """把新几何写回物体，**尽最大努力保住网格上附着的所有数据**。
+
+    分两条路：
+    - 拓扑没变（只挪了点）：原地改坐标，什么都不会丢。
+    - 拓扑变了：先把 UV / 属性 / 顶点组 / 边标记 / 逐面材质 / 自定义属性 /
+      形态键抄下来，重建之后按来源映射贴回去。
+
+    `prov` 是网格内核给出的来源表（`{"verts": [...], "faces": [...]}`，
+    值为原下标，-1 表示全新元素）。没有它就只能靠「顶点元组反查」猜，
+    像「全选挤出」这种新面全由新点构成的情形就猜不出来了。
+    """
     me = mesh_of(ob)
-    smooth = bool(me.polygons and getattr(me.polygons[0], "use_smooth", False))
+
+    # ---- 快路：拓扑一个字都没变，碰都不要碰几何
+    if _topology_same(me, verts, faces):
+        for v, co in zip(me.vertices, verts):
+            v.co = list(co)
+        me.update()
+        return me
+
+    snap = _snapshot_mesh(ob, me)
+    # 没有来源表时，判断「原顶点索引是不是还指向同一个点」——
+    # 坐标一致才敢按下标贴数据。
+    old_co = snap["coords"]
+    snap["coords_stable"] = (
+        len(verts) >= len(old_co)
+        and all(tuple(round(c, 6) for c in verts[i]) == tuple(round(c, 6) for c in old_co[i])
+                for i in range(len(old_co))))
     mats = [m for m in me.materials] if keep_materials else []
+
+    # 原来这里是 `if faces: edges = []` —— 有面就把松散边全扔了。
+    # 顶点索引是稳定前缀时，原网格里那些不属于任何新面的边要留下来。
+    edges = [tuple(int(i) for i in e) for e in edges]
+    if faces and not edges and len(verts) >= snap["nverts"]:
+        covered = set()
+        for f in faces:
+            n = len(f)
+            for i in range(n):
+                covered.add(_edge_key(f[i], f[(i + 1) % n]))
+        edges = [e for e in snap["edges"]
+                 if e not in covered and e[0] < len(verts) and e[1] < len(verts)]
+
     me.clear_geometry()
-    if faces:
-        edges = []
-    me.from_pydata([list(v) for v in verts], [tuple(e) for e in edges],
-                   [tuple(f) for f in faces])
+    me.from_pydata([list(v) for v in verts], edges, [tuple(f) for f in faces])
     me.update(calc_edges=True)
+
     if keep_materials:
         for m in mats:
             if m is not None and m.name not in [x.name for x in me.materials if x]:
                 me.materials.append(m)
-    if smooth:
-        for p in me.polygons:
-            p.use_smooth = True
+    _restore_mesh(ob, me, snap, faces, prov)
     return me
 
 

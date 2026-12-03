@@ -4,7 +4,7 @@
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-4.5%20LTS%20%7C%205.3-orange.svg)](https://www.blender.org/)
 [![tests](https://img.shields.io/badge/关卡-8%2F8%20绿-brightgreen.svg)](#5-跑起来)
-[![status](https://img.shields.io/badge/版本-0.4.0-lightgrey.svg)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/版本-0.4.3-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -128,7 +128,7 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 | `core/service.py` | 缝成一个单例 `SERVICE` |
 | `vendor/pyart/` | 随包分发的 Arturo 解释器（MIT，1.1 MB 纯 Python，无第三方依赖） |
 | `vocab/*.json` | 手写词表：`zh-Hans` / `en` / `pt-BR`（后者故意只翻 9 个词） |
-| `examples/*.art` | 六个可运行示例 |
+| `examples/*.art` | 十二个可运行示例（09-12 会真的跑一遍物理解算）|
 | `tests/` | 替身 bpy、离线关卡、五条真机关卡、性能基准、`gate.sh` |
 | `tools/check_vocab.py` | 词表体检 |
 | `tests/provision.sh` | 一条命令备齐 Blender + 界面测试依赖 |
@@ -176,13 +176,13 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 仓库自带替身 `bpy`（`tests/fakebpy/bpy.py`），整条链路可以在终端里跑通：
 
 ```bash
-python3 tests/run_offline.py     # 六个示例端到端 + 场景断言   32 项
-python3 tests/run_embedded.py    # 界面不卡 / 停得下来 / 超时语义   20 项
+python3 tests/run_offline.py     # 示例端到端 + 场景断言       34 项
+python3 tests/run_embedded.py    # 界面不卡 / 停得下来 / 超时语义   48 项
 python3 tools/check_vocab.py     # 词表体检
 ```
 
 **三条命令零外部依赖** —— 不用装 Blender，也不用装 arturo：解释器随包、bpy 用替身。
-`run_offline.py` 用随包解释器依次跑完六个示例，再直接断言场景结果
+`run_offline.py` 用随包解释器依次跑完全部示例，再直接断言场景结果
 （面数、修改器栈、关键帧、材质槽、事件回调…）。
 
 ### 5.3 真机测试（装了 Blender 之后）
@@ -192,13 +192,16 @@ python3 tools/check_vocab.py     # 词表体检
 
 ```bash
 B=/path/to/blender
-$B -b --factory-startup --python tests/run_blender.py         # 六个示例   35 项
+$B -b --factory-startup --python tests/run_blender.py         # 全部示例   42 项
 $B -b --factory-startup --python tests/run_blender_ops.py     # 逐操作 99 项（95/95 覆盖）
 $B -b --factory-startup --python tests/run_embedded.py        # 运行时行为 20 项
 $B -b --factory-startup --python tests/run_blender_addon.py   # 装/卸插件 52 项
 $B --factory-startup -noaudio --python tests/run_blender_ui.py   # 界面 19 项（要窗口）
 $B -b --factory-startup --python tests/bench_blender.py       # 性能基准
 ```
+
+> 环境怎么准备、Blender 从哪下载、为什么它会凭空消失 ——
+> 见 [`docs/真机环境-如何准备.md`](docs/真机环境-如何准备.md)。
 
 没有显示器就把界面那条套上 `xvfb-run -a`：
 
@@ -216,8 +219,8 @@ BLENDER_BIN=/path/to/blender-5.3 BLENDER_BIN2=/path/to/blender-4.5 bash tests/ga
 
 | 关卡 | 管什么 | 为什么单独存在 |
 | --- | --- | --- |
-| `run_blender.py` | 六个示例在真 Blender 上跑出一样的场景 | 验证整条链路：解释器 → 工作线程 → 主线程 → bpy |
-| `run_blender_ops.py` | **95 个 op 一个不落**地调一遍 | 示例只走到 54 个；剩下的 41 个全靠它。结尾有覆盖率闸门，新增 op 不写用例直接判失败 |
+| `run_blender.py` | 全部示例在真 Blender 上跑出一样的场景 | 验证整条链路：解释器 → 工作线程 → 主线程 → bpy |
+| `run_blender_ops.py` | **111 个 op 一个不落**地调一遍 | 示例走不到全部；剩下的全靠它。结尾有覆盖率闸门，新增 op 不写用例直接判失败 |
 | `run_embedded.py` | 不卡界面、停得下来、慢操作不被超时误杀 | 这些是线程/调度语义，只有真机能试出来 |
 | `run_blender_addon.py` | 从偏好设置装、勾选、点按钮、卸载 | 前两条都是 `import arturo_blender`，而用户是装插件 |
 | `run_blender_ui.py` | 开着窗口跑，**把信息面板的内容复制出来核对** | 后台模式走的是阻塞分支，模态 operator 和信息面板那条路一行都跑不到 |
@@ -251,19 +254,47 @@ Blender 5.3 / 2 核容器 / 无显卡实测（`tests/bench_blender.py`）：
 > 示例 04 不在表里：它要渲染。热缓存下约 6–8 秒，但首次渲染要编译着色器，
 > 冷缓存下整个示例约 30 秒。
 
-## 6. 能力清单（95 个 op）
+## 6. 能力清单（111 个 op）
 
 | 域 | 词（中文包） |
 | --- | --- |
 | 系统 | 检查连接、操作清单、词汇表、记录日志、撤销点 |
 | 场景/物体 | 场景信息、列出物体、查看物体、删除物体、改名、**移到 / 平移 / 旋转 / 缩放**、复制物体、设置父子、选中物体、创建集合、移入集合 |
+| 批量查找 | **找物体**（通配符 + `.类型` / `.集合`）、选中的、集合内、**隐藏 / 显示**（`.视图` `.渲染` `.选取`） |
+| 约束 | **加约束**（一个词覆盖 29 种类型）、列约束、清约束、就近配对 |
+| 刚体 | **设刚体**、去刚体、**刚体约束**（按对表批量建）、刚体世界 |
 | 建模 | 创建立方体 / 平面 / 栅格 / 圆 / 圆柱 / 圆锥 / 球体 / 圆环、按数据建网格、读取网格、网格统计、**平滑 / 平直**、重算法线 |
-| 点线面 | **全选 / 全不选 / 反选 / 选朝向面 / 框选点 / 框选面 / 按编号选**、当前选区、移动选区、缩放选区、旋转选区、挤出、内插、细分、删除选区、合并顶点、添加顶点 / 边 / 面、设置顶点、读取顶点、读取面 |
-| 修改器 | **细分曲面、加厚、倒角、阵列、镜像**、加修改器（通用）、设置修改器、列出、删除、应用、移动 |
+| 点线面 | **全选 / 全不选 / 反选 / 选朝向面 / 框选点 / 框选面 / 按编号选 / 按面积选面 / 选相连**、当前选区、移动选区、缩放选区、旋转选区、挤出、内插、细分、删除选区、合并顶点、添加顶点 / 边 / 面、设置顶点、读取顶点、读取面 |
+| 修改器 | **细分曲面、加厚、倒角、阵列、镜像**、加修改器（通用）、**布尔**、设置修改器、列出、删除、应用、移动 |
 | 材质 | **上色**、创建材质、设置材质、指定材质、列出材质、删除材质 |
 | 动画 | 帧范围、跳到帧、**关键帧位置 / 关键帧旋转 / 关键帧缩放**、关键帧（通用）、列出关键帧、清除动画、添加标记、插值方式 |
 | 渲染 | 渲染引擎、分辨率、输出到、设置相机、添加灯光、世界背景、渲染静帧、渲染动画 |
 | 事件 | 当、取消监听、发出事件、事件列表、清除事件、监听 |
+
+### 成品词（用 Arturo 写的那一层）
+
+上面 111 个是 Python 写的**原子**。`stdlib/zh-Hans.art` 在它们之上又叠了一层
+**成品词** —— 参数固定、连属性都不用写，随插件预载：
+
+| 词 | 等于 |
+| --- | --- |
+| `摆平 地面` | 被动刚体 + 网格形状（当地板用） |
+| `能掉 碎块` | 主动刚体 + 凸包（受重力往下掉） |
+| `碎开 碎块 1.3 25.0` | 设质量 + 就近配对 + 建可断裂约束，三步并一句 |
+| `藏干净 板` / `全放出来 板` | 视图 / 渲染 / 选取 三处一起 |
+| `收进 碎块 "碎片"` | 移入集合，不存在就新建 |
+| `编号命名 墙 "碎块_###"` | 整批重排编号 |
+| `磨圆 碎块` | 整批倒角 |
+| `挖洞 墙板 窗` | 差集 + 藏起切割物体 |
+
+每个都带**完整签名**，默认值能改 —— `摆平.摩擦: 0.9 地面`、`能掉.质量: 7.0 球`、
+`磨圆.宽度: 0.05 .段数: 6 碎块`。在 Blender 里 `info '摆平` 可以直接查有哪些属性。
+
+想加词直接改那个 `.art` 文件，不用碰 Python —— 这是设计哲学 2「分两层」。
+完整示范见 `examples/07-批量.art`（场景操作）和 `examples/08-物理.art`（刚体与约束）——
+两者**故意分开**：批量好测，物理坑多，混在一起出了问题分不清是哪一层。
+
+成品词都带签名，在 Blender 里 `info '摆平` 就能看到参数、属性和返回值。
 
 可监听事件：`帧变化`、`帧变化前`、`场景更新`、`渲染开始/前/后/完成/取消`、`文件载入`、
 `文件保存`、`撤销`、`重做`、`定时`，以及**任何自定义名字**（用 `发出事件` 触发，适合把

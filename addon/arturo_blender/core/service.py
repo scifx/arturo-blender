@@ -61,9 +61,9 @@ class Service:
     def running(self) -> bool:
         return self._ready
 
-    def describe(self) -> str:
-        """一行话说明解释器状态，给 UI 用。"""
-        return embedded.describe()
+    def describe(self, locale: str = "") -> str:
+        """一行话说明解释器状态，给 UI 用。默认按当前语言统计。"""
+        return embedded.describe(locale or self.locale)
 
     def start(self, locale: str = "zh-Hans", extra_vocab_dir: str = "") -> None:
         if extra_vocab_dir:
@@ -75,13 +75,16 @@ class Service:
                 "请重新安装插件。")
         DISPATCHER.install_timer()
         self._ready = True
-        self.log("服务", f"解释器就绪（语言：{locale}）—— {embedded.describe()}")
+        self.log("服务", f"解释器就绪（语言：{locale}）—— {embedded.describe(locale)}")
 
     def stop(self) -> None:
         if self.current is not None:
             self.current.stop()
             self.current = None
         BUS.clear()
+        # 定时器必须在这里注销。漏掉的话它会一直泵到 Blender 关闭，
+        # 而且下次 start() 还会再叠一个上去。
+        DISPATCHER.remove_timer()
         if self._ready:
             self._ready = False
             self.log("服务", "解释器已停止")
@@ -101,6 +104,13 @@ class Service:
             raise RuntimeError("解释器没有启动")
         if self.current is not None and self.current.running:
             self.current.stop()
+            # stop() 是「尽力而为」：纯计算死循环靠异步异常打断，有可能敲不动。
+            # 不在这里确认就直接覆盖 self.current 的话，旧 run 的引用就此丢失，
+            # 它会继续在后台改场景，而且再也停不掉了。
+            if self.current.running:
+                raise RuntimeError(
+                    "上一个脚本停不下来（可能卡在不响应中断的操作里）。"
+                    "请等它结束再运行新脚本。")
         self.current = embedded.EmbeddedRun(
             source, name=name, locale=locale or self.locale,
             logger=self.log, verbose=verbose)

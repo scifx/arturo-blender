@@ -199,8 +199,10 @@ def mesh_extrude(object, offset, direction=None, keepSelection=True):  # noqa: A
     verts, edges, faces = _bl.read_mesh(ob)
     sel = _bl.get_selection(ob, "faces")
     before = len(faces)
-    verts, faces, caps = mk.extrude_faces(verts, faces, sel, float(offset), direction)
-    _bl.write_mesh(ob, verts, [], faces)
+    prov: dict = {}
+    verts, faces, caps = mk.extrude_faces(verts, faces, sel, float(offset), direction,
+                                          prov=prov)
+    _bl.write_mesh(ob, verts, [], faces, prov=prov)
     if keepSelection:
         _bl.set_selection(ob.name, "faces", caps)
     _bl.sync_selection_flags(ob)
@@ -214,8 +216,9 @@ def mesh_inset(object, thickness, keepSelection=True):  # noqa: A002,N803
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
     sel = _bl.get_selection(ob, "faces")
-    verts, faces, inner = mk.inset_faces(verts, faces, sel, float(thickness))
-    _bl.write_mesh(ob, verts, [], faces)
+    prov: dict = {}
+    verts, faces, inner = mk.inset_faces(verts, faces, sel, float(thickness), prov=prov)
+    _bl.write_mesh(ob, verts, [], faces, prov=prov)
     if keepSelection:
         _bl.set_selection(ob.name, "faces", inner)
     _bl.sync_selection_flags(ob)
@@ -230,8 +233,9 @@ def mesh_subdivide(object, cuts, all=False):  # noqa: A002
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
     sel = list(range(len(faces))) if all else _bl.get_selection(ob, "faces")
-    verts, faces, newsel = mk.subdivide_faces(verts, faces, sel, int(cuts))
-    _bl.write_mesh(ob, verts, [], faces)
+    prov: dict = {}
+    verts, faces, newsel = mk.subdivide_faces(verts, faces, sel, int(cuts), prov=prov)
+    _bl.write_mesh(ob, verts, [], faces, prov=prov)
     _bl.set_selection(ob.name, "faces", newsel)
     _bl.sync_selection_flags(ob)
     return _bl.obj_info(ob)
@@ -245,14 +249,15 @@ def mesh_delete(object, kind=None, keepVerts=False):  # noqa: A002,N803
     k = _kind(kind, ob)
     verts, edges, faces = _bl.read_mesh(ob)
     sel = _bl.get_selection(ob, k)
+    prov: dict = {}
     if k == "faces":
-        verts, faces = mk.delete_faces(verts, faces, sel, keepVerts)
+        verts, faces = mk.delete_faces(verts, faces, sel, keepVerts, prov=prov)
     elif k == "verts":
-        verts, faces = mk.delete_verts(verts, faces, sel)
+        verts, faces = mk.delete_verts(verts, faces, sel, prov=prov)
     else:
         raise OpError("bad_type", op="mesh.delete", param="kind",
                       expect="verts|faces", got=k)
-    _bl.write_mesh(ob, verts, [], faces)
+    _bl.write_mesh(ob, verts, [], faces, prov=prov)
     _bl.set_selection(ob.name, k, [])
     return _bl.obj_info(ob)
 
@@ -346,3 +351,56 @@ def mesh_face(object, index):  # noqa: A002
             "normal": [round(c, 6) for c in mk.face_normal(verts, f)],
             "center": [round(c, 6) for c in mk.centroid([verts[v] for v in f])],
             "area": round(mk.face_area(verts, f), 6)}
+
+
+@op("mesh.selectByArea", args=(A("object", "object", "物体"),),
+    opts=(O("min", "number", None, "面积下限"),
+          O("max", "number", None, "面积上限")),
+    returns="dict", doc="按面积选面：挑出大于/小于某个面积的那些面",
+    examples=("按面积选面 板 .最大: 0.01",
+              "按面积选面 板 .最小: 1.0 | 挤出 0.2"))
+def mesh_select_by_area(object, min=None, max=None):  # noqa: A002
+    ob = _bl.resolve_object(object)
+    verts, _edges, faces = _bl.read_mesh(ob)
+    lo = float(min) if min is not None else None
+    hi = float(max) if max is not None else None
+    if lo is None and hi is None:
+        raise OpError("blender_error", detail="至少写一个 .最小 或 .最大")
+    chosen = set()
+    for i, f in enumerate(faces):
+        a = mk.face_area(verts, f)
+        if lo is not None and a < lo:
+            continue
+        if hi is not None and a > hi:
+            continue
+        chosen.add(i)
+    return _apply_selection(ob, "faces", chosen)
+
+
+@op("mesh.selectLinked", args=(A("object", "object", "物体"),), opts=(),
+    returns="dict",
+    doc="选相连：把当前选中的面，扩散到和它们连通的整座岛",
+    examples=("按面积选面 板 .最大: 0.01 | 选相连",))
+def mesh_select_linked(object):  # noqa: A002
+    ob = _bl.resolve_object(object)
+    verts, _edges, faces = _bl.read_mesh(ob)
+    seed = set(_bl.get_selection(ob, "faces", required=False) or [])
+    if not seed:
+        # 没有选区就全选（和 Blender 里 Ctrl+L 对空选区的直觉一致）
+        return _apply_selection(ob, "faces", set(range(len(faces))))
+
+    # 顶点 → 面 的反查表，然后从种子面做广度扩散
+    by_vert: dict[int, list[int]] = {}
+    for fi, f in enumerate(faces):
+        for v in f:
+            by_vert.setdefault(v, []).append(fi)
+    seen = set(seed)
+    stack = list(seed)
+    while stack:
+        fi = stack.pop()
+        for v in faces[fi]:
+            for nb in by_vert.get(v, ()):
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+    return _apply_selection(ob, "faces", seen)

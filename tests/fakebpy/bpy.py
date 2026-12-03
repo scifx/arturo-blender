@@ -200,6 +200,87 @@ class _AnimData:
         self.action = _Action("Action")
 
 
+class Constraint:
+    def __init__(self, type, name=None):  # noqa: A002
+        self.type = type
+        self.name = name or type.title().replace("_", " ")
+        self.target = None
+        self.influence = 1.0
+        self.mute = False
+
+
+class ConstraintStack(list):
+    def new(self, type):  # noqa: A002
+        base = type.title().replace("_", " ")
+        name, n = base, 1
+        while any(c.name == name for c in self):
+            n += 1
+            name = f"{base}.{n:03d}"
+        c = Constraint(type, name)
+        self.append(c)
+        return c
+
+    def get(self, name, default=None):
+        for c in self:
+            if c.name == name:
+                return c
+        return default
+
+    def remove(self, c):
+        if c in self:
+            super().remove(c)
+
+    def clear(self):
+        del self[:]
+
+
+class RigidBody:
+    """替身 bpy.types.RigidBodyObject。真 bpy 里它只能由 ops 创建。"""
+
+    def __init__(self):
+        self.type = "ACTIVE"
+        self.mass = 1.0
+        self.collision_shape = "CONVEX_HULL"
+        self.friction = 0.5
+        self.restitution = 0.0
+        self.use_margin = False
+        self.collision_margin = 0.04
+        self.kinematic = False
+        self.enabled = True
+
+
+class RigidBodyConstraint:
+    def __init__(self):
+        self.type = "FIXED"
+        self.object1 = None
+        self.object2 = None
+        self.enabled = True
+        self.use_breaking = False
+        self.breaking_threshold = 10.0
+        # 真 Blender 这个属性默认就是 True —— 替身必须跟着，
+        # 否则「只能开不能关」那类 bug 在离线测试里永远看不出来。
+        self.disable_collisions = True
+
+
+class _FakeMatrix:
+    """只够用的 matrix_world 替身：把父子链上的位移加起来。
+
+    真 Blender 里刚体解算的结果只体现在 matrix_world 上，替身必须也有这个
+    入口，否则 obj_info 在离线测试里会走进 None 分支，和真机行为分叉。
+    """
+
+    def __init__(self, ob):
+        xyz = [0.0, 0.0, 0.0]
+        cur = ob
+        seen = set()
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            for i in range(3):
+                xyz[i] += float(cur.location[i])
+            cur = getattr(cur, "parent", None)
+        self.translation = xyz
+
+
 class Object:
     def __init__(self, name, data=None):
         self.name = name
@@ -212,7 +293,16 @@ class Object:
         self.users_collection: list = []
         self.animation_data = None
         self.hide_viewport = False
+        self.hide_render = False
+        self.hide_select = False
         self._selected = False
+        self.constraints = ConstraintStack()
+
+    @property
+    def matrix_world(self):
+        return _FakeMatrix(self)
+        self.rigid_body = None
+        self.rigid_body_constraint = None
         if isinstance(data, Mesh):
             data.users += 1
 
@@ -228,6 +318,15 @@ class Object:
 
     def select_set(self, value):
         self._selected = bool(value)
+
+    def select_get(self):
+        return self._selected
+
+    def hide_get(self):
+        return self.hide_viewport
+
+    def hide_set(self, value):
+        self.hide_viewport = bool(value)
 
     def keyframe_insert(self, data_path, frame=1, index=-1):
         if self.animation_data is None:
@@ -448,6 +547,9 @@ class Scene:
         self.timeline_markers = _Markers()
         self.cycles = _Cycles()
         self.eevee = _Eevee()
+        # 真 bpy 里这个初始就是 None，只能靠 bpy.ops.rigidbody.* 建出来。
+        # 替身必须照抄这个语义，否则「刚体没有数据 API」在替身上就测不出来。
+        self.rigidbody_world = None
 
     @property
     def objects(self):
@@ -515,12 +617,30 @@ class _Context:
         return _Ctx()
 
 
+def persistent(fn):
+    """替身版 bpy.app.handlers.persistent：打个标记，供 load_file() 筛选。"""
+    fn._bpy_persistent = True
+    return fn
+
+
 class _Handlers:
+    NAMES = ("frame_change_pre", "frame_change_post", "depsgraph_update_post",
+             "render_init", "render_pre", "render_post", "render_complete",
+             "render_cancel", "load_post", "save_post", "undo_post", "redo_post")
+
+    #: 真 bpy 把这个装饰器挂在 bpy.app.handlers 上
+    persistent = staticmethod(persistent)
+
     def __init__(self):
-        for name in ("frame_change_pre", "frame_change_post", "depsgraph_update_post",
-                     "render_init", "render_pre", "render_post", "render_complete",
-                     "render_cancel", "load_post", "save_post", "undo_post", "redo_post"):
+        for name in self.NAMES:
             setattr(self, name, [])
+
+    def _drop_non_persistent(self):
+        """模拟 Blender 加载文件时的行为：没标 @persistent 的回调全部清掉。"""
+        for name in self.NAMES:
+            kept = [cb for cb in getattr(self, name)
+                    if getattr(cb, "_bpy_persistent", False)]
+            setattr(self, name, kept)
 
 
 class _Timers:
@@ -529,6 +649,14 @@ class _Timers:
 
     def register(self, fn, first_interval=0.0, persistent=False):
         self.registered.append(fn)
+
+    def is_registered(self, fn):
+        return fn in self.registered
+
+    def unregister(self, fn):
+        if fn not in self.registered:
+            raise ValueError("timer is not registered")
+        self.registered.remove(fn)
 
 
 class _App:
@@ -561,6 +689,67 @@ class _RenderOps:
         return {"FINISHED"}
 
 
+class _RigidBodyWorld:
+    def __init__(self, collection, constraints):
+        self.collection = collection
+        self.constraints = constraints
+        self.time_scale = 1.0
+        self.substeps_per_frame = 10
+        self.solver_iterations = 10
+        self.enabled = True
+
+
+class _RigidBodyOps:
+    """替身刚体 ops。真 bpy 同样只能走 ops —— 没有数据 API 可以直接建。"""
+
+    @staticmethod
+    def _world():
+        sc = scene
+        if sc.rigidbody_world is None:
+            coll = data.collections.new("RigidBodyWorld")
+            cons = data.collections.new("RigidBodyConstraints")
+            sc.rigidbody_world = _RigidBodyWorld(coll, cons)
+        return sc.rigidbody_world
+
+    @staticmethod
+    def object_add(type="ACTIVE"):  # noqa: A002
+        ob = context.view_layer.objects.active
+        if ob is None:
+            raise RuntimeError("rigidbody.object_add: 没有活动物体")
+        w = _RigidBodyOps._world()
+        ob.rigid_body = RigidBody()
+        ob.rigid_body.type = type
+        if ob not in list(w.collection.objects):
+            w.collection.objects.link(ob)
+        return {"FINISHED"}
+
+    @staticmethod
+    def object_remove():
+        ob = context.view_layer.objects.active
+        if ob is None or ob.rigid_body is None:
+            return {"CANCELLED"}
+        w = scene.rigidbody_world
+        if w is not None:
+            try:
+                w.collection.objects.unlink(ob)
+            except Exception:  # noqa: BLE001
+                pass
+        ob.rigid_body = None
+        return {"FINISHED"}
+
+    @staticmethod
+    def constraint_add(type="FIXED"):  # noqa: A002
+        ob = context.view_layer.objects.active
+        if ob is None:
+            raise RuntimeError("rigidbody.constraint_add: 没有活动物体")
+        w = _RigidBodyOps._world()
+        ob.rigid_body_constraint = RigidBodyConstraint()
+        ob.rigid_body_constraint.type = type
+        if ob not in list(w.constraints.objects):
+            w.constraints.objects.link(ob)
+        return {"FINISHED"}
+
+
 class _ObjectOps:
     @staticmethod
     def modifier_apply(modifier=""):
@@ -581,6 +770,7 @@ class _Ops:
     render = _RenderOps()
     object = _ObjectOps()
     ed = _EdOps()
+    rigidbody = _RigidBodyOps()
 
 
 class _Path:
@@ -618,3 +808,15 @@ def reset():
     scene = Scene()
     context = _Context(scene)
     app.handlers.__init__()
+
+
+def load_file():
+    """模拟「打开一个 .blend」：换掉场景数据，并丢掉非 persistent 的 handler。
+
+    真 Blender 就是这么干的 —— 没标 @persistent 的回调在加载后全部消失。
+    """
+    global data, scene, context
+    data = _Data()
+    scene = Scene()
+    context = _Context(scene)
+    app.handlers._drop_non_persistent()

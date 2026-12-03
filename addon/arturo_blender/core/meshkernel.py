@@ -221,6 +221,13 @@ PRIMITIVES = {
 
 
 # ------------------------------------------------------------------ 编辑
+def _prov_identity(prov: dict | None, nverts: int, nfaces: int) -> None:
+    """没动过的情况：点和面都原样对应自己。"""
+    if prov is not None:
+        prov["verts"] = list(range(nverts))
+        prov["faces"] = list(range(nfaces))
+
+
 def derive_edges(faces: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
     seen: set[tuple[int, int]] = set()
     for f in faces:
@@ -251,12 +258,15 @@ def transform_verts(verts: list[list[float]], indices: Iterable[int],
 
 def extrude_faces(verts: list[list[float]], faces: list[tuple],
                   sel: Iterable[int], offset: float = 1.0,
-                  direction: Sequence[float] | None = None):
+                  direction: Sequence[float] | None = None,
+                  prov: dict | None = None):
     """区域挤出：选中面整体沿法线（或给定方向）挤出，只在区域边界生成侧壁。"""
     selected = sorted(set(int(i) for i in sel))
     if not selected:
+        _prov_identity(prov, len(verts), len(faces))
         return verts, faces, []
     region = [faces[i] for i in selected]
+    n_before = len(verts)
 
     vnorm: dict[int, list[float]] = {}
     for f in region:
@@ -282,31 +292,45 @@ def extrude_faces(verts: list[list[float]], faces: list[tuple],
             edge_use[key] = edge_use.get(key, 0) + 1
 
     dropped = set(selected)          # 先建好集合：放进推导式里会 O(n²)
-    kept = [f for i, f in enumerate(faces) if i not in dropped]
+    kept_idx = [i for i in range(len(faces)) if i not in dropped]
+    kept = [faces[i] for i in kept_idx]
     caps = [tuple(newmap[v] for v in f) for f in region]
-    walls = []
-    for f in region:
+    walls, wall_src = [], []
+    for fi, f in zip(selected, region):
         m = len(f)
         for i in range(m):
             a, b = f[i], f[(i + 1) % m]
             key = (a, b) if a < b else (b, a)
             if edge_use[key] == 1:  # 区域边界
                 walls.append((a, b, newmap[b], newmap[a]))
+                wall_src.append(fi)   # 侧壁继承它贴着的那张面
 
     new_faces = kept + caps + walls
     cap_idx = list(range(len(kept), len(kept) + len(caps)))
+    if prov is not None:
+        # 原顶点索引不变，新挤出的点认它的原型
+        vsrc = list(range(n_before))
+        for vi, ni in sorted(newmap.items(), key=lambda kv: kv[1]):
+            vsrc.append(vi)
+        prov["verts"] = vsrc
+        prov["faces"] = kept_idx + selected + wall_src
     return verts, new_faces, cap_idx
 
 
 def inset_faces(verts: list[list[float]], faces: list[tuple],
-                sel: Iterable[int], thickness: float = 0.2):
+                sel: Iterable[int], thickness: float = 0.2,
+                prov: dict | None = None):
     """逐面内插：生成内环面 + 一圈边框面。返回新的内环面索引。"""
     selected = sorted(set(int(i) for i in sel))
     if not selected:
+        _prov_identity(prov, len(verts), len(faces))
         return verts, faces, []
     selset = set(selected)
-    kept = [f for i, f in enumerate(faces) if i not in selset]
-    inner_faces, rim_faces = [], []
+    n_before = len(verts)
+    vsrc = list(range(n_before))
+    kept_idx = [i for i in range(len(faces)) if i not in selset]
+    kept = [faces[i] for i in kept_idx]
+    inner_faces, rim_faces, rim_src = [], [], []
     for fi in selected:
         f = faces[fi]
         c = centroid([verts[v] for v in f])
@@ -317,25 +341,34 @@ def inset_faces(verts: list[list[float]], faces: list[tuple],
             ln = length(d)
             t = 0.0 if ln < 1e-9 else min(thickness / ln, 0.95)
             ring.append(len(verts))
+            vsrc.append(v)          # 内环点认它收缩自哪个原顶点
             verts.append([p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t])
         inner_faces.append(tuple(ring))
         m = len(f)
         for i in range(m):
             rim_faces.append((f[i], f[(i + 1) % m], ring[(i + 1) % m], ring[i]))
+            rim_src.append(fi)
     new_faces = kept + inner_faces + rim_faces
     inner_idx = list(range(len(kept), len(kept) + len(inner_faces)))
+    if prov is not None:
+        prov["verts"] = vsrc
+        prov["faces"] = kept_idx + selected + rim_src
     return verts, new_faces, inner_idx
 
 
 def subdivide_faces(verts: list[list[float]], faces: list[tuple],
-                    sel: Iterable[int], cuts: int = 1):
+                    sel: Iterable[int], cuts: int = 1,
+                    prov: dict | None = None):
     """线性细分：每个 n 边形 → n 个四边形（共享边中点，不裂开）。"""
     selected = set(int(i) for i in sel)
     if not selected:
+        _prov_identity(prov, len(verts), len(faces))
         return verts, faces, []
     cuts = max(1, min(int(cuts), 4))
+    n_before = len(verts)
     cur_faces = list(faces)
     cur_sel = selected
+    cur_src = list(range(len(faces)))     # 每张面追溯到最初的哪一张
     for _ in range(cuts):
         mid_cache: dict[tuple[int, int], int] = {}
 
@@ -348,10 +381,11 @@ def subdivide_faces(verts: list[list[float]], faces: list[tuple],
                               (pa[2] + pb[2]) / 2])
             return mid_cache[key]
 
-        out_faces, out_sel = [], set()
+        out_faces, out_sel, out_src = [], set(), []
         for i, f in enumerate(cur_faces):
             if i not in cur_sel:
                 out_faces.append(f)
+                out_src.append(cur_src[i])
                 continue
             c = centroid([verts[v] for v in f])
             ci = len(verts)
@@ -361,26 +395,45 @@ def subdivide_faces(verts: list[list[float]], faces: list[tuple],
                 a, b, prev = f[k], f[(k + 1) % m], f[(k - 1) % m]
                 out_sel.add(len(out_faces))
                 out_faces.append((a, midpoint(a, b), ci, midpoint(prev, a)))
-        cur_faces, cur_sel = out_faces, out_sel
+                out_src.append(cur_src[i])
+        cur_faces, cur_sel, cur_src = out_faces, out_sel, out_src
+    if prov is not None:
+        # 细分出来的新点是边中点 / 面心，没有单一来源，一律记 -1
+        prov["verts"] = list(range(n_before)) + [-1] * (len(verts) - n_before)
+        prov["faces"] = cur_src
     return verts, cur_faces, sorted(cur_sel)
 
 
 def delete_faces(verts: list[list[float]], faces: list[tuple],
-                 sel: Iterable[int], keep_verts: bool = False):
+                 sel: Iterable[int], keep_verts: bool = False,
+                 prov: dict | None = None):
     selset = set(int(i) for i in sel)
-    kept = [f for i, f in enumerate(faces) if i not in selset]
+    kept_idx = [i for i in range(len(faces)) if i not in selset]
+    kept = [faces[i] for i in kept_idx]
     if keep_verts:
+        if prov is not None:
+            prov["verts"] = list(range(len(verts)))
+            prov["faces"] = kept_idx
         return verts, kept
-    return compact(verts, kept)
+    out = compact(verts, kept, prov=prov)
+    if prov is not None:
+        prov["faces"] = kept_idx
+    return out
 
 
-def delete_verts(verts: list[list[float]], faces: list[tuple], sel: Iterable[int]):
+def delete_verts(verts: list[list[float]], faces: list[tuple], sel: Iterable[int],
+                 prov: dict | None = None):
     dead = set(int(i) for i in sel)
-    kept = [f for f in faces if not (set(f) & dead)]
-    return compact(verts, kept, keep=set(range(len(verts))) - dead)
+    kept_idx = [i for i, f in enumerate(faces) if not (set(f) & dead)]
+    kept = [faces[i] for i in kept_idx]
+    out = compact(verts, kept, keep=set(range(len(verts))) - dead, prov=prov)
+    if prov is not None:
+        prov["faces"] = kept_idx
+    return out
 
 
-def compact(verts: list[list[float]], faces: list[tuple], keep: set[int] | None = None):
+def compact(verts: list[list[float]], faces: list[tuple], keep: set[int] | None = None,
+            prov: dict | None = None):
     """去掉没有被任何面引用的点（或只保留 keep 里的点），并重编号。"""
     used: set[int] = set()
     for f in faces:
@@ -389,6 +442,10 @@ def compact(verts: list[list[float]], faces: list[tuple], keep: set[int] | None 
         used &= keep
     order = sorted(used)
     remap = {old: new for new, old in enumerate(order)}
+    if prov is not None:
+        # 点被重编号了！不记下来的话，按下标贴回去的数据会**全部错位**
+        prov["verts"] = order
+        prov["faces"] = list(range(len(faces)))
     return [verts[i] for i in order], [tuple(remap[v] for v in f) for f in faces]
 
 

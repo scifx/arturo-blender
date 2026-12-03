@@ -60,74 +60,81 @@ def _info(mod) -> dict:
 
 
 @op("modifier.add",
-    args=(A("object", "object", "物体"), A("type", "string", "类型，如 subsurf / bevel"),
+    args=(A("objects", "objects", "一个或一批物体"), A("type", "string", "类型，如 subsurf / bevel"),
           A("settings", "dict", "参数字典，如 #[levels: 2]；不用设就写 #[]")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="加一个修改器（通用入口；常用的几种另有专门的词）",
     examples=('加修改器 柱子 "bevel" #[width: 0.02 segments: 3]',))
-def modifier_add(object, type, settings=None, name=None):  # noqa: A002
-    return _add(object, type, settings, name)
+def modifier_add(objects, type, settings=None, name=None):  # noqa: A002
+    return _add(objects, type, settings, name)
 
 
 def _add(object, type, settings=None, name=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
+    """所有修改器词的共用底座 —— 一个物体和一批物体走同一条路。
+
+    改在这里，`细分曲面` `加厚` `倒角` `阵列` `镜像` 一起获得批量能力。
+    `shaped()` 保证给一个物体还一个字典、给一批还一批，老脚本不受影响。
+    """
     mtype = _mod_type(type)
-    mod = ob.modifiers.new(name=name or mtype.title(), type=mtype)
-    if mod is None:
-        raise OpError("blender_error", detail=f"unknown modifier type: {type}")
-    _apply_settings(mod, settings or {})
-    # 返回物体本身（带上这次加的修改器名），方便 | 接着写
-    return dict(_bl.obj_info(ob), modifier=mod.name)
+    out = []
+    for ob in _bl.resolve_objects(object):
+        mod = ob.modifiers.new(name=name or mtype.title(), type=mtype)
+        if mod is None:
+            raise OpError("blender_error", detail=f"unknown modifier type: {type}")
+        _apply_settings(mod, settings or {})
+        # 返回物体本身（带上这次加的修改器名），方便 | 接着写
+        out.append(dict(_bl.obj_info(ob), modifier=mod.name))
+    return _bl.shaped(object, out)
 
 
-@op("modifier.subsurf", args=(A("object", "object", "物体"), A("levels", "int", "细分级别")),
+@op("modifier.subsurf", args=(A("objects", "objects", "一个或一批物体"), A("levels", "int", "细分级别")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="表面细分：让模型变圆滑",
     examples=("细分曲面 柱子 2",))
-def modifier_subsurf(object, levels, name=None):  # noqa: A002
-    return _add(object, "subsurf", {"levels": int(levels),
+def modifier_subsurf(objects, levels, name=None):  # noqa: A002
+    return _add(objects, "subsurf", {"levels": int(levels),
                                     "render_levels": int(levels) + 1}, name)
 
 
-@op("modifier.solidify", args=(A("object", "object", "物体"), A("thickness", "number", "厚度")),
+@op("modifier.solidify", args=(A("objects", "objects", "一个或一批物体"), A("thickness", "number", "厚度")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="加厚：给面片做出厚度（墙、壳）",
     examples=("加厚 墙 0.06",))
-def modifier_solidify(object, thickness, name=None):  # noqa: A002
-    return _add(object, "solidify", {"thickness": float(thickness)}, name)
+def modifier_solidify(objects, thickness, name=None):  # noqa: A002
+    return _add(objects, "solidify", {"thickness": float(thickness)}, name)
 
 
-@op("modifier.bevel", args=(A("object", "object", "物体"), A("width", "number", "倒角宽度"),
+@op("modifier.bevel", args=(A("objects", "objects", "一个或一批物体"), A("width", "number", "倒角宽度"),
                             A("segments", "int", "段数，越大越圆")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="倒角：把硬边磨圆",
     examples=("倒角 柱子 0.02 3",))
-def modifier_bevel(object, width, segments, name=None):  # noqa: A002
-    return _add(object, "bevel", {"width": float(width), "segments": int(segments)}, name)
+def modifier_bevel(objects, width, segments, name=None):  # noqa: A002
+    return _add(objects, "bevel", {"width": float(width), "segments": int(segments)}, name)
 
 
-@op("modifier.array", args=(A("object", "object", "物体"), A("count", "int", "总共几个"),
+@op("modifier.array", args=(A("objects", "objects", "一个或一批物体"), A("count", "int", "总共几个"),
                             A("offset", "vec3", "每个之间错开多少 [x y z]")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="阵列：复制成一排",
     examples=("阵列 柱子 5 [2 0 0]",))
-def modifier_array(object, count, offset, name=None):  # noqa: A002
-    return _add(object, "array",
+def modifier_array(objects, count, offset, name=None):  # noqa: A002
+    return _add(objects, "array",
                 {"count": int(count), "use_relative_offset": False,
                  "use_constant_offset": True,
                  "constant_offset_displace": [float(v) for v in offset]}, name)
 
 
-@op("modifier.mirror", args=(A("object", "object", "物体"), A("axis", "string", "轴：x / y / z")),
+@op("modifier.mirror", args=(A("objects", "objects", "一个或一批物体"), A("axis", "string", "轴：x / y / z")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="镜像：沿某个轴对称复制",
     examples=('镜像 左手 "x"',))
-def modifier_mirror(object, axis, name=None):  # noqa: A002
+def modifier_mirror(objects, axis, name=None):  # noqa: A002
     a = str(axis).strip().lower()
     if a not in ("x", "y", "z"):
         raise OpError("bad_type", op="modifier.mirror", param="axis",
                       expect="x|y|z", got=str(axis))
-    return _add(object, "mirror", {"use_axis": [a == "x", a == "y", a == "z"]}, name)
+    return _add(objects, "mirror", {"use_axis": [a == "x", a == "y", a == "z"]}, name)
 
 
 @op("modifier.set",
@@ -192,3 +199,52 @@ def modifier_move(object, name, index):  # noqa: A002
     except Exception as exc:  # noqa: BLE001
         raise OpError("blender_error", detail=f"modifier_move: {exc}") from exc
     return {"object": ob.name, "name": name, "index": int(index)}
+
+
+_BOOL_MODES = {"差集": "DIFFERENCE", "difference": "DIFFERENCE", "减": "DIFFERENCE",
+               "交集": "INTERSECT", "intersect": "INTERSECT", "交": "INTERSECT",
+               "并集": "UNION", "union": "UNION", "并": "UNION"}
+
+
+@op("modifier.boolean",
+    args=(A("objects", "objects", "被切的物体，一个或一批"),
+          A("cutter", "object", "拿来切的物体")),
+    opts=(O("mode", "string", None, "差集（默认）/ 交集 / 并集"),
+          O("solver", "string", None, "求解器：exact（默认）/ fast"),
+          O("apply", "bool", False, "立刻应用，不留修改器"),
+          O("hide", "bool", False, "顺手把切割物体藏起来")),
+    returns="any",
+    doc="布尔运算。省掉「加修改器 x \"boolean\" #[...]」那个字典",
+    examples=('布尔 墙 窗洞', '找物体 "墙*" | 布尔 窗洞 .方式: "交集" .隐藏'))
+def modifier_boolean(objects, cutter, mode=None, solver=None,
+                     apply=False, hide=False):  # noqa: A002
+    obs = _bl.resolve_objects(objects)
+    cut = _bl.resolve_object(cutter)
+    op_mode = "DIFFERENCE"
+    if mode:
+        key = str(mode).strip()
+        op_mode = _BOOL_MODES.get(key) or _BOOL_MODES.get(key.lower())
+        if op_mode is None:
+            raise OpError("blender_error", detail=f"不认识的布尔方式：{mode}")
+    out = []
+    for ob in obs:
+        if ob.name == cut.name:
+            raise OpError("blender_error", detail="不能拿自己切自己")
+        mod = ob.modifiers.new(name="布尔", type="BOOLEAN")
+        if mod is None:
+            raise OpError("blender_error", detail="建不出布尔修改器")
+        mod.object = cut
+        mod.operation = op_mode
+        if solver is not None:
+            try:
+                mod.solver = str(solver).upper()
+            except Exception:  # noqa: BLE001
+                pass
+        if apply:
+            modifier_apply(ob.name, mod.name)
+        out.append(dict(_bl.obj_info(ob), modifier=mod.name, cutter=cut.name,
+                        mode=op_mode))
+    if hide:
+        cut.hide_viewport = True
+        cut.hide_render = True
+    return _bl.shaped(objects, out)

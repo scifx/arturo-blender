@@ -63,6 +63,9 @@ jobs:
       - name: 逐操作覆盖（95/95 硬门禁）
         run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_ops.py
 
+      - name: 网格数据保全（UV / 顶点组 / 材质 / 形态键不许丢）
+        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_mesh_data.py
+
       - name: 运行时行为（真机）
         run: $BLENDER_BIN -b --factory-startup --python tests/run_embedded.py
 

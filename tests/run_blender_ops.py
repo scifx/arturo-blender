@@ -145,7 +145,7 @@ CASES: list[tuple] = [
      lambda r: faces("Ring") < 128),
     # ---------------------------------------------------------- 物体
     ("object.get", {"object": "Box"}, {}, lambda r: r.get("name") == "Box"),
-    ("object.rename", {"object": "Cone", "name": "Spike"}, {},
+    ("object.rename", {"objects": "Cone", "name": "Spike"}, {},
      lambda r: has("Spike") and not has("Cone")),
     ("object.moveTo", {"object": "Spike", "location": [0, 3, 0.5]}, {},
      lambda r: abs(bpy.data.objects["Spike"].location[2] - 0.5) < 1e-5),
@@ -153,27 +153,33 @@ CASES: list[tuple] = [
      lambda r: abs(bpy.data.objects["Spike"].location[2] - 0.6) < 1e-5),
     ("object.rotate", {"object": "Spike", "rotation": [0, 0, 30]}, {"relative": True},
      lambda r: bpy.data.objects["Spike"].rotation_euler[2] > 0.5),
+    # 输入是度，读回来也必须是度。曾经读回来的是弧度，
+    # 于是「取出角度再转回去」这种最自然的写法会得到垃圾。
+    ("object.rotate", {"object": "Spike", "rotation": [90, 0, 0]}, {"relative": False},
+     lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
+    ("object.get", {"object": "Spike"}, {},
+     lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
     ("object.scale", {"object": "Spike", "factor": [1, 1, 1.2]}, {"relative": False},
      lambda r: abs(bpy.data.objects["Spike"].scale[2] - 1.2) < 1e-5),
     ("object.duplicate", {"object": "Spike", "location": [1, 3, 0]},
      {"name": "Spike-copy", "linked": False}, lambda r: has("Spike-copy")),
     ("object.parent", {"child": "Spike-copy", "parent": "Box"}, {"keepTransform": True},
      lambda r: bpy.data.objects["Spike-copy"].parent is bpy.data.objects["Box"]),
-    ("object.select", {"object": "Box"}, {"mode": "set", "active": True},
+    ("object.select", {"objects": "Box"}, {"mode": "set", "active": True},
      lambda r: bpy.context.view_layer.objects.active is bpy.data.objects["Box"]),
-    ("object.delete", {"object": "Slab"}, {}, lambda r: not has("Slab")),
+    ("object.delete", {"objects": "Slab"}, {}, lambda r: not has("Slab")),
     # ---------------------------------------------------------- 集合
     ("collection.create", {"name": "道具"}, {},
      lambda r: bpy.data.collections.get("道具") is not None),
-    ("collection.link", {"object": "Disc", "collection": "道具"}, {"move": True},
+    ("collection.link", {"objects": "Disc", "collection": "道具"}, {"move": True},
      lambda r: "Disc" in [o.name for o in bpy.data.collections["道具"].objects]),
     # ---------------------------------------------------------- 修改器
-    ("modifier.subsurf", {"object": "Rod", "levels": 2}, {}, lambda r: mods("Rod")),
-    ("modifier.solidify", {"object": "Rod", "thickness": 0.05}, {}, None),
-    ("modifier.bevel", {"object": "Rod", "width": 0.02, "segments": 2}, {}, None),
-    ("modifier.array", {"object": "Rod", "count": 3, "offset": [1, 0, 0]}, {}, None),
-    ("modifier.mirror", {"object": "Rod", "axis": "x"}, {}, lambda r: len(mods("Rod")) == 5),
-    ("modifier.add", {"object": "Rod", "type": "TRIANGULATE", "settings": {}},
+    ("modifier.subsurf", {"objects": "Rod", "levels": 2}, {}, lambda r: mods("Rod")),
+    ("modifier.solidify", {"objects": "Rod", "thickness": 0.05}, {}, None),
+    ("modifier.bevel", {"objects": "Rod", "width": 0.02, "segments": 2}, {}, None),
+    ("modifier.array", {"objects": "Rod", "count": 3, "offset": [1, 0, 0]}, {}, None),
+    ("modifier.mirror", {"objects": "Rod", "axis": "x"}, {}, lambda r: len(mods("Rod")) == 5),
+    ("modifier.add", {"objects": "Rod", "type": "TRIANGULATE", "settings": {}},
      {"name": "三角化"}, lambda r: "三角化" in mods("Rod")),
     ("modifier.list", {"object": "Rod"}, {}, lambda r: len(r) == 6),
     ("modifier.set", {"object": "Rod", "name": "Solidify",
@@ -185,6 +191,52 @@ CASES: list[tuple] = [
      lambda r: "Array" not in mods("Rod")),
     ("modifier.apply", lambda: {"object": "Rod", "name": mods("Rod")[0]}, {},
      lambda r: len(mods("Rod")) == 4),
+    # ------------------------------------------------- 批量查找 / 可见性
+    ("object.find", {"pattern": "R*"}, {"type": "MESH"},
+     lambda r: isinstance(r, list) and any(o["name"] == "Rod" for o in r)),
+    ("object.selected", {}, {}, lambda r: isinstance(r, list)),
+    ("collection.objects", {"collection": "道具"}, {"recursive": False},
+     lambda r: isinstance(r, list) and len(r) >= 1),
+    ("object.hide", {"objects": "Ring"}, {"render": True, "select": True},
+     lambda r: bpy.data.objects["Ring"].hide_render is True),
+    ("object.show", {"objects": "Ring"}, {"render": True, "select": True},
+     lambda r: bpy.data.objects["Ring"].hide_render is False),
+    # ------------------------------------------------- 网格选择（新增两种）
+    ("mesh.selectByArea", {"object": "Pad"}, {"min": 0.0, "max": 99.0},
+     lambda r: isinstance(r, dict)),
+    ("mesh.selectLinked", {"object": "Pad"}, {},
+     lambda r: isinstance(r, dict)),
+    # ------------------------------------------------- 约束
+    ("constraint.add", {"objects": "Spike", "type": "TRACK_TO"},
+     {"target": "Box", "influence": 0.8},
+     lambda r: len(bpy.data.objects["Spike"].constraints) == 1),
+    ("constraint.list", {"objects": "Spike"}, {},
+     lambda r: isinstance(r, (list, dict))),
+    ("object.pairNearby", {"objects": ["Box", "Ball", "Rod"], "radius": 99.0},
+     {}, lambda r: isinstance(r, list) and len(r) >= 1),
+    ("constraint.clear", {"objects": "Spike"}, {},
+     lambda r: len(bpy.data.objects["Spike"].constraints) == 0),
+    # ------------------------------------------------- 刚体
+    ("rigidbody.set", {"objects": ["Box", "Ball"]},
+     {"mass": 2.0, "shape": "凸包"},
+     lambda r: bpy.data.objects["Box"].rigid_body is not None),
+    # disableCollisions 显式传 False 必须真的落到 bpy 上。
+    # bpy 那个属性默认是 True，所以 `if disableCollisions:` 式的写法
+    # 「没传」和「传 False」会落进同一条不写的分支 —— 选项看着有，其实关不掉。
+    ("rigidbody.constrain",
+     {"pairs": [["Box", "Ball"]]}, {"breaking": 20.0, "disableCollisions": False},
+     lambda r: isinstance(r, (list, dict)) and all(
+         bpy.data.objects[c["name"]].rigid_body_constraint.disable_collisions is False
+         for c in (r if isinstance(r, list) else [r]))),
+    ("rigidbody.world", {}, {},
+     lambda r: isinstance(r, dict) and r.get("objects", 0) >= 2
+     and r.get("constraints", 0) >= 1),
+    ("rigidbody.clear", {"objects": ["Box", "Ball"]}, {},
+     lambda r: bpy.data.objects["Box"].rigid_body is None),
+    # ------------------------------------------------- 布尔
+    ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"},
+     {"mode": "差集", "hide": True},
+     lambda r: any("布尔" in m for m in mods("Rod"))),
     # ---------------------------------------------------------- 材质
     ("material.create", {"name": "钢", "color": "#8899AA"},
      {"metallic": 0.9, "roughness": 0.3},
@@ -233,8 +285,15 @@ CASES: list[tuple] = [
     ("render.light", {"type": "area", "location": [4, -4, 6], "energy": 800},
      {"color": "#FFFFFF", "size": 2, "name": "主光"},
      lambda r: any(o.type == "LIGHT" for o in bpy.data.objects)),
+    # 不光看 world 建出来了没，还要看 transparent 这个选项**真的落到了**
+    # scene.render.film_transparent 上 —— 这个 op 曾经把它收下就扔了。
     ("render.world", {"color": [0.02, 0.03, 0.05], "strength": 0.8},
-     {"transparent": False}, lambda r: bpy.context.scene.world is not None),
+     {"transparent": True},
+     lambda r: bpy.context.scene.world is not None
+     and bpy.context.scene.render.film_transparent is True),
+    ("render.world", {"color": [0.02, 0.03, 0.05], "strength": 0.8},
+     {"transparent": False},
+     lambda r: bpy.context.scene.render.film_transparent is False),
     ("render.still", {"path": os.path.join(OUT, "真机静帧.png")}, {"write": True},
      lambda r: os.path.isfile(os.path.join(OUT, "真机静帧.png"))),
     # 动画用 workbench：无显卡的机器上 EEVEE 软件路径很吃内存（4.5 LTS 上实测会把

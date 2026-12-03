@@ -191,7 +191,14 @@ def render_world(color, strength=None, transparent=None):
     except Exception:  # noqa: BLE001
         if hasattr(world, "color"):
             world.color = tuple(color[:3])
-    return {"world": world.name, "color": list(color), "strength": strength}
+    # 这个选项以前只是声明了、收了参，函数体里压根没用过。
+    if transparent is not None:
+        try:
+            _bl.scene().render.film_transparent = bool(transparent)
+        except Exception:  # noqa: BLE001
+            pass
+    return {"world": world.name, "color": list(color), "strength": strength,
+            "transparent": bool(getattr(sc.render, "film_transparent", False))}
 
 
 @op("render.still", args=(A("path", "string", "输出文件路径，可为 null 用当前设置", nullable=True),),

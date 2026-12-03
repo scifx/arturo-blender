@@ -145,6 +145,73 @@
       "word": "listObjects",
       "doc": "List the objects in the scene"
     },
+    "object.selected": {
+      "word": "selectedObjects",
+      "doc": "Objects currently selected in the view"
+    },
+    "object.find": {
+      "word": "findObjects",
+      "doc": "Find objects by name pattern",
+      "example": [
+        "findObjects \"shard*\""
+      ]
+    },
+    "collection.objects": {
+      "word": "collectionObjects",
+      "doc": "List objects in a collection"
+    },
+    "object.hide": {
+      "word": "hideObjects",
+      "doc": "Hide objects; no attribute = viewport only"
+    },
+    "object.show": {
+      "word": "showObjects",
+      "doc": "Unhide objects"
+    },
+    "constraint.add": {
+      "word": "addConstraint",
+      "doc": "Add a constraint (all 29 types)"
+    },
+    "constraint.list": {
+      "word": "listConstraints",
+      "doc": "List constraints on objects"
+    },
+    "constraint.clear": {
+      "word": "clearConstraints",
+      "doc": "Remove constraints"
+    },
+    "object.pairNearby": {
+      "word": "pairNearby",
+      "doc": "Pair up objects that sit close together"
+    },
+    "rigidbody.set": {
+      "word": "setRigidBody",
+      "doc": "Give objects a rigid body"
+    },
+    "rigidbody.clear": {
+      "word": "clearRigidBody",
+      "doc": "Strip the rigid body"
+    },
+    "rigidbody.constrain": {
+      "word": "rigidBodyConstraint",
+      "doc": "Build rigid body constraints from pairs"
+    },
+    "rigidbody.world": {
+      "word": "rigidBodyWorld",
+      "doc": "Read/adjust rigid body world settings"
+    },
+    "mesh.selectByArea": {
+      "word": "selectByArea",
+      "doc": "Select faces by area"
+    },
+    "mesh.selectLinked": {
+      "word": "selectLinked",
+      "doc": "Grow selection to connected islands"
+    },
+    "modifier.boolean": {
+      "word": "boolean",
+      "doc": "Boolean op without the settings dictionary"
+    },
     "object.get": {
       "word": "objectInfo",
       "doc": "Read an object: location, materials, modifiers"

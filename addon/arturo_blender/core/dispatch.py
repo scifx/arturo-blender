@@ -21,8 +21,21 @@ except Exception:  # noqa: BLE001
     bpy = None  # type: ignore
 
 
+#: 任务状态机：QUEUED ──接走──> RUNNING ──> DONE
+#:                └──撤回──> CANCELLED
+#: 「已经被主线程接走」之后就不能再撤回了 —— bpy 调用没有中途喊停这回事。
+QUEUED = "queued"
+RUNNING = "running"
+DONE = "done"
+CANCELLED = "cancelled"
+
+
+class JobCancelled(Exception):
+    """任务在排队期间被撤回（脚本停止 / 排队超时）。"""
+
+
 class _Job:
-    __slots__ = ("fn", "done", "started", "result", "error", "tb")
+    __slots__ = ("fn", "done", "started", "result", "error", "tb", "state", "_lock")
 
     def __init__(self, fn: Callable[[], Any]):
         self.fn = fn
@@ -33,8 +46,33 @@ class _Job:
         self.result: Any = None
         self.error: BaseException | None = None
         self.tb: str = ""
+        self.state: str = QUEUED
+        #: 守护状态翻转。撤回发生在脚本线程，接活发生在主线程，必须互斥 ——
+        #: 否则「刚判断完没取消」和「正要执行」之间会漏进一次撤回。
+        self._lock = threading.Lock()
+
+    @property
+    def cancelled(self) -> bool:
+        return self.state == CANCELLED
+
+    def cancel(self) -> bool:
+        """撤回这个任务。只有还在排队的才撤得掉，返回是否撤回成功。
+
+        撤回成功后 `done` 会被置位，等在上面的人立刻醒来（拿到 `JobCancelled`）。
+        """
+        with self._lock:
+            if self.state != QUEUED:
+                return False
+            self.state = CANCELLED
+            self.error = JobCancelled()
+        self.done.set()
+        return True
 
     def run(self) -> None:
+        with self._lock:
+            if self.state != QUEUED:
+                return  # 已撤回，或已经跑过了
+            self.state = RUNNING
         self.started.set()
         try:
             self.result = self.fn()
@@ -42,6 +80,7 @@ class _Job:
             self.error = exc
             self.tb = traceback.format_exc()
         finally:
+            self.state = DONE
             self.done.set()
 
 
@@ -52,6 +91,8 @@ class Dispatcher:
         self._q: "queue.Queue[_Job]" = queue.Queue()
         self._main_thread = threading.main_thread()
         self._installed = False
+        #: 存着注册进 bpy 的那个闭包。不存引用就永远 unregister 不掉。
+        self._tick: Callable[[], float] | None = None
 
     # --------------------------------------------------------- 提交(任意线程)
     def submit(self, fn: Callable[[], Any], timeout: float | None = None) -> Any:
@@ -62,26 +103,58 @@ class Dispatcher:
         """
         if threading.current_thread() is self._main_thread:
             return fn()  # 已在主线程：直接执行
-        job = _Job(fn)
-        self._q.put(job)
+        job = self.enqueue(fn)
         limit = timeout or self.timeout
         if not job.done.wait(limit) and not job.started.is_set():
+            # 排队超时：必须先撤回再抛，否则这活儿过会儿还是会被泵出来执行。
+            job.cancel()
             raise TimeoutError(f"{limit}")
         job.done.wait()
         if job.error is not None:
             raise job.error
         return job.result
 
+    def enqueue(self, fn: Callable[[], Any]) -> _Job:
+        """只排队、不等待，把 `_Job` 交回给调用方自己盯着（含撤回权）。"""
+        job = _Job(fn)
+        self._q.put(job)
+        return job
+
     # --------------------------------------------------------- 主线程泵
     def pump(self, max_jobs: int = 32) -> int:
+        """执行排队的任务，返回**真正跑了几个**（撤回的不算）。"""
         n = 0
-        while n < max_jobs:
+        seen = 0
+        while seen < max_jobs:
             try:
                 job = self._q.get_nowait()
             except queue.Empty:
                 break
+            seen += 1
+            if job.cancelled:
+                continue  # 已撤回：丢掉，绝不执行
             job.run()
             n += 1
+        return n
+
+    def cancel_all(self) -> int:
+        """撤回队列里所有还没被接走的任务，返回撤回了几个。
+
+        脚本停止 / 超时后调用，保证「停止」之后场景不再被改动。
+        """
+        n = 0
+        drained: list[_Job] = []
+        while True:
+            try:
+                job = self._q.get_nowait()
+            except queue.Empty:
+                break
+            if job.cancel():
+                n += 1
+            else:
+                drained.append(job)  # 已经在跑或跑完了，原样放回
+        for job in drained:
+            self._q.put(job)
         return n
 
     def install_timer(self) -> None:
@@ -93,11 +166,22 @@ class Dispatcher:
             self.pump()
             return self.interval
 
+        self._tick = _tick  # 必须留引用，否则注销时找不到这个函数对象
         bpy.app.timers.register(_tick, persistent=True)
         self._installed = True
 
     def remove_timer(self) -> None:
+        """真的把定时器注销掉（光改标志位的话它会一直跑到 Blender 关闭）。"""
         self._installed = False
+        tick, self._tick = self._tick, None
+        if bpy is None or tick is None:
+            return
+        try:
+            timers = bpy.app.timers
+            if timers.is_registered(tick):
+                timers.unregister(tick)
+        except Exception:  # noqa: BLE001 —— 注销失败不该拖垮插件卸载
+            pass
 
     def serve(self, stop_event: threading.Event, interval: float = 0.005) -> None:
         """离线/无头模式：把当前线程当作主线程来跑泵循环。"""

@@ -22,10 +22,21 @@ PARAM_WORDS = {
     "target": "目标", "lens": "焦距", "active": "设为活动", "energy": "亮度",
     "strength": "强度", "message": "内容", "locale": "语言", "domain": "领域",
     "interval": "间隔", "data": "数据", "mode": "方式", "move": "移出原集合",
+    "placeholder": "占位",
     "linked": "关联复制", "keepTransform": "保持变换", "parent": "父级",
     "child": "子物体", "collection": "集合", "relative": "相对", "inside": "朝内",
     "fill": "填充", "x": "横向分段", "y": "纵向分段", "smooth": "平滑",
     "invert": "反选", "none": "全不选", "write": "写盘", "options": "选项",
+    # —— 批量/关系层 ——
+    "objects": "物体集", "pattern": "名字", "recursive": "递归",
+    "viewport": "视图", "render": "渲染", "select": "选取",
+    "new": "新建", "start": "起始编号", "influence": "影响",
+    "pairs": "对表", "radius": "半径", "max": "最大", "min": "最小",
+    "passive": "被动", "mass": "质量", "shape": "形状", "friction": "摩擦",
+    "bounce": "弹性", "margin": "边距", "breaking": "断裂",
+    "disableCollisions": "免碰撞", "speed": "倍速", "substeps": "子步数",
+    "iterations": "迭代", "cutter": "切割物体", "solver": "求解器",
+    "apply": "立即应用", "hide": "隐藏切割物体",
 }
 
 # op id : (词, 一句话说明, 例子…)   —— 参数名默认用上面的表，个别需要改的写在 OVERRIDE
@@ -38,6 +49,40 @@ OPS = {
 
  "scene.info":      ("场景信息", "当前场景的总体情况：帧范围、引擎、分辨率、物体数"),
  "scene.objects":   ("列出物体", "列出场景里的物体"),
+
+ # ---- 物体集：一切批量的入口 ----
+ "object.selected":  ("选中的", "此刻在视图里被选中的那些物体", "选中的 | 隐藏"),
+ "object.find":      ("找物体", "按名字通配找出一批物体", '找物体 "shard*"',
+                      '找物体 "*" .类型: "MESH"'),
+ "collection.objects": ("集合内", "列出某个集合里的物体", '集合内 "建筑" .递归'),
+ "object.hide":      ("隐藏", "藏起来。不写属性就只藏视图", "隐藏 柱子",
+                      '找物体 "辅助*" | 隐藏 .渲染 .选取'),
+ "object.show":      ("显示", "放出来。不写属性就只管视图", "显示 柱子"),
+
+ # ---- 约束 ----
+ "constraint.add":   ("加约束", "给物体加一条约束（29 种类型通用）",
+                      '加约束 柱子 "TRACK_TO" .目标: 摄像机'),
+ "constraint.list":  ("列约束", "列出物体身上的约束"),
+ "constraint.clear": ("清约束", "清掉物体身上的约束", '清约束 柱子 .类型: "TRACK_TO"'),
+ "object.pairNearby": ("就近配对", "把挨得近的物体两两配对，只查不改",
+                       "就近配对 碎块 0.35"),
+
+ # ---- 刚体 ----
+ "rigidbody.set":    ("设刚体", "给物体装上刚体", "设刚体 碎块 .质量: 2.0",
+                      '找物体 "ground*" | 设刚体 .被动 .形状: "网格"'),
+ "rigidbody.clear":  ("去刚体", "卸掉刚体"),
+ "rigidbody.constrain": ("刚体约束", "按对表建刚体约束",
+                         "就近配对 碎块 0.35 | 刚体约束 .断裂: 20.0"),
+ "rigidbody.world":  ("刚体世界", "读取/调整刚体世界的设置", "刚体世界 .子步数: 20"),
+
+ # ---- 网格选择 ----
+ "mesh.selectByArea": ("按面积选面", "挑出大于/小于某个面积的那些面",
+                       "按面积选面 板 .最大: 0.01"),
+ "mesh.selectLinked": ("选相连", "把当前选区扩散到连通的整座岛"),
+
+ # ---- 布尔 ----
+ "modifier.boolean": ("布尔", "布尔运算，省掉那个参数字典", "布尔 墙 窗洞",
+                      '找物体 "墙*" | 布尔 窗洞 .方式: "交集"'),
  "object.get":      ("查看物体", "读取一个物体的位置、材质、修改器等信息"),
  "object.delete":   ("删除物体", "删掉一个物体"),
  "object.rename":   ("改名", "给物体改个名字", '改名 柱子 "主柱"'),
@@ -158,6 +203,7 @@ OVERRIDE = {
 
 FIELDS = {
  "name": "名称", "type": "类型", "location": "位置", "rotation": "旋转", "scale": "缩放",
+ "worldLocation": "世界位置",
  "parent": "父物体", "mesh": "网格", "materials": "材质表", "modifiers": "修改器表",
  "verts": "点", "edges": "边", "faces": "面", "area": "面积", "min": "最小角",
  "max": "最大角", "size": "尺寸", "count": "数量", "kind": "元素", "indices": "编号表",
@@ -177,6 +223,12 @@ FIELDS = {
  "message": "内容", "label": "步骤名", "locale": "语言", "words": "词数",
  "normal": "法线", "center": "中心", "position": "坐标", "deleted": "已删除",
  "linked": "关联复制", "collection": "集合", "children": "子物体表", "active": "活动",
+ # —— 批量 / 约束 / 刚体 ——
+ "previous": "原名", "constraint": "约束名", "constraints": "约束数",
+ "target": "目标", "influence": "影响", "rigidBody": "刚体",
+ "mass": "质量", "shape": "形状", "a": "甲", "b": "乙",
+ "speed": "倍速", "substeps": "子步数", "iterations": "迭代",
+ "cutter": "切割物体", "mode": "方式",
 }
 
 ERRORS = {

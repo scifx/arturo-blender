@@ -80,7 +80,14 @@ def main() -> int:
     # ---------------------------------------------------------- 1. 示例
     print("\n[示例]")
     ex_dir = os.path.join(ROOT, "examples")
+    # 09-12 要 Blender 真的解算刚体：逐帧 frame_set 之后读 matrix_world。
+    # 替身 bpy 没有物理引擎，跑完东西还停在原地，示例里的 ensure 必然失败 ——
+    # 那不是示例的问题，所以离线时整份跳过，真机照跑。
+    needs_physics = ("09-", "10-", "11-", "12-")
     for fname in sorted(f for f in os.listdir(ex_dir) if f.endswith(".art")):
+        if not REAL and fname.startswith(needs_physics):
+            print(f"  · 跳过 {fname}（替身 bpy 不算物理）")
+            continue
         locale = "en" if ".en." in fname else "zh-Hans"
         reset_scene()
         with open(os.path.join(ex_dir, fname), encoding="utf-8") as fh:
@@ -90,6 +97,50 @@ def main() -> int:
         code = run.wait(10)
         check(f"{fname} 跑通", code == 0,
               f"退出码 {code}；最后一行 {run.lines[-1] if run.lines else '(无)'}")
+        if fname.startswith("07"):
+            # 批量这层：只验场景操作，不碰物理
+            shards = [o for o in bpy.data.objects if o.name.startswith("碎块_")]
+            check("07 · 批量删除只删掉了该删的",
+                  len(shards) == 9, f"剩 {len(shards)} 块（应为 9）")
+            check("07 · 编号命名把整批重排成了 碎块_###",
+                  bpy.data.objects.get("碎块_001") is not None,
+                  str(sorted(o.name for o in bpy.data.objects)[:4]))
+            check("07 · 磨圆给整批加了倒角",
+                  all(any(m.name == "磨圆" for m in o.modifiers) for o in shards),
+                  str([(o.name, [m.name for m in o.modifiers]) for o in shards[:2]]))
+            check("07 · 收进 建出了碎片集合",
+                  bpy.data.collections.get("碎片") is not None,
+                  str([c.name for c in bpy.data.collections]))
+            ref = bpy.data.objects.get("参考图")
+            check("07 · 全放出来 把三处都放回来了",
+                  ref is not None and not ref.hide_render and not ref.hide_select,
+                  f"渲染={getattr(ref, 'hide_render', None)} "
+                  f"选取={getattr(ref, 'hide_select', None)}")
+        if fname.startswith("08"):
+            # 物理这层：刚体和约束都要真的建出来
+            ground = bpy.data.objects.get("地面")
+            rb = getattr(ground, "rigid_body", None)
+            check("08 · 摆平给地面上了被动刚体",
+                  rb is not None and rb.type == "PASSIVE",
+                  str(getattr(rb, "type", None)))
+            check("08 · 摆平的 .摩擦 属性真的传下去了",
+                  rb is not None and abs(rb.friction - 0.9) < 1e-6,
+                  f"friction={getattr(rb, 'friction', None)}（应 0.9）")
+            ball = bpy.data.objects.get("铁球")
+            brb = getattr(ball, "rigid_body", None)
+            check("08 · 能掉的 .质量 属性真的传下去了",
+                  brb is not None and abs(brb.mass - 12.0) < 1e-6,
+                  f"mass={getattr(brb, 'mass', None)}（应 12.0）")
+            world = bpy.context.scene.rigidbody_world
+            n_con = len(world.constraints.objects) if world and world.constraints else 0
+            check("08 · 碎开建出了刚体约束", n_con >= 10, f"约束 {n_con} 条")
+            first3 = [bpy.data.objects.get(f"碎块_00{i}") for i in (1, 2, 3)]
+            check("08 · 清约束把物体约束清干净了",
+                  all(o is not None and len(o.constraints) == 0 for o in first3),
+                  str([(o.name, len(o.constraints)) for o in first3 if o]))
+            check("08 · 去刚体摘掉了前三块的刚体",
+                  all(o is not None and o.rigid_body is None for o in first3),
+                  str([(o.name, o.rigid_body is not None) for o in first3 if o]))
         if fname.startswith("05"):
             # 退出码 0 不代表事件真的派发了 —— 事件名翻译错过一次，
             # 脚本照样 0 退出，但指示器一动不动。这里盯住场景本身。
@@ -203,6 +254,78 @@ def main() -> int:
     th2.join(10)  # 故意不泵队列
     check("但没人泵队列时该超时还是会超时", out2.get("r") == "超时",
           str(out2.get("r")))
+
+    # ------------------------------------------------------------------
+    # 停止信号落在收尾代码之外，不能让 run 变成「永远在跑」的僵尸
+    # ------------------------------------------------------------------
+    # 真实故障：stop() 靠往线程里丢异步异常来打断脚本，异常可以落在任意
+    # 一条字节码上。它曾经落在 `_run()` 开头那行日志（在 try 之外），于是
+    # 异常穿出 _run()、finally 不执行、`_done` 永不置位 —— 这个 run 永远
+    # 报告「在跑」：停止按钮点了没反应，新脚本也起不来，只能重启 Blender。
+    print("\n[停止信号打偏了也不能留下僵尸 run]")
+    real_log = SERVICE.log
+    hit = {"n": 0}
+
+    def _log_that_blows_up(tag, message):
+        if tag == "run" and hit["n"] == 0:      # 正是 try 之外那一行
+            hit["n"] += 1
+            raise embedded.ScriptStopped()
+        return real_log(tag, message)
+
+    zombie = embedded.EmbeddedRun('print "你好"\n', name="z.art",
+                                  locale="zh-Hans", logger=_log_that_blows_up)
+    t0 = time.time()
+    rc = zombie.wait(5)
+    check("异常落在 _run() 开头，run 照样会结束", not zombie.running,
+          f"running={zombie.running}")
+    check("退出码不是 None（收尾代码跑到了）", rc is not None and rc != -1, str(rc))
+    check("wait() 不会干等到超时", time.time() - t0 < 2.0,
+          f"{time.time() - t0:.2f}s")
+
+    t0 = time.time()
+    zombie.stop()
+    check("对已经结束的 run 调 stop() 立刻返回", time.time() - t0 < 0.5,
+          f"{time.time() - t0:.2f}s")
+
+    # 安全网：就算收尾代码一行都没跑到，`running` 也要以线程存活为准
+    ghost = embedded.EmbeddedRun('print "x"\n', name="g.art", locale="zh-Hans")
+    ghost.wait(5)
+    ghost._done.clear()          # 伪造「线程没了但没置位」
+    ghost.returncode = None
+    check("线程已死时 running 自愈为 False", not ghost.running)
+    check("自愈时会补一个退出码", ghost.returncode is not None,
+          str(ghost.returncode))
+
+    check("僵尸不会挡住下一个脚本", SERVICE.run_source('print "后续"\n',
+                                                      name="after.art") is not None)
+    SERVICE.current.wait(10)
+
+    # ------------------------------------------------------------------
+    # 「跑完了却什么都没干」必须出声
+    #
+    # 真实故障：鼠标停在文本编辑器上按 Delete，删掉的不是场景里的物体，而是
+    # 光标处的一个字符 —— 正好是首行 `; ----` 的那个分号。少了分号，`----`
+    # 成了一个普通的词，把整份脚本当操作数吞下去：解析通过、不报错、一个操作
+    # 都不执行、退出码 0。用户只看到「点了运行什么也没发生」。
+    # ------------------------------------------------------------------
+    print("\n【跑完了却什么都没干，要出声】")
+    banner = '; ----------------\n; 标题\n; ----------------\nprint "干活了"\n'
+    good = embedded.EmbeddedRun(banner, name="b.art", locale="zh-Hans")
+    good.wait(10)
+    check("完好的脚本会执行并输出", good.n_emitted > 0, f"{good.n_emitted} 行")
+    check("完好的脚本不报「什么都没干」",
+          not any("一个操作也没执行" in s for s in good.lines))
+
+    eaten = embedded.EmbeddedRun(banner[1:], name="b.art", locale="zh-Hans")
+    rc = eaten.wait(10)
+    joined = "\n".join(eaten.lines)
+    check("吞掉分号后确实一个操作都没跑", eaten.n_ops_run == 0,
+          f"{eaten.n_ops_run} 次")
+    check("不再静默：会报「一个操作也没执行」", "一个操作也没执行" in joined)
+    check("告警里带上源码字符数", f"{len(banner) - 1} 字符" in joined)
+    check("告警会点名首行少了分号", "';' 没了" in joined or "分号" in joined)
+    check("告警会解释 Delete 键删的是字符", "Delete" in joined)
+    check("只是告警，不改退出码", rc == 0, str(rc))
 
     SERVICE.stop()
     check("服务能干净停下", not SERVICE.running)

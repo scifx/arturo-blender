@@ -23,8 +23,9 @@
 bl_info = {
     "name": "Arturo for Blender (Arturo 工作流编排)",
     "author": "arturo-blender",
-    "version": (0, 4, 0),
-    "blender": (3, 6, 0),
+    "version": (0, 4, 8),
+    # CI 实测的最低版本就是 4.5 LTS；别声明没验过的下限。
+    "blender": (4, 5, 0),
     "location": "文本编辑器 > 文本 ▸ 运行 Arturo 脚本 (Ctrl+Alt+P)；侧栏(N) > Arturo",
     "description": "用标准 Arturo 脚本编排建模 / 点线面 / 修改器 / 材质 / 动画 / 渲染 / 事件",
     "category": "Development",
@@ -92,7 +93,7 @@ class ArturoPreferences(AddonPreferences):
         col = self.layout.column()
         box = col.box()
         ok = _emb.available()
-        box.label(text=f"内置解释器：{_emb.describe()}",
+        box.label(text=f"内置解释器：{_emb.describe(self.locale or '')}",
                   icon="CHECKMARK" if ok else "ERROR")
         if not ok:
             box.label(text="vendor/pyart 缺失或损坏，请重新安装插件。",
@@ -201,7 +202,7 @@ class ARTURO_OT_run(Operator):
 
     bl_idname = "arturo.run"
     bl_label = "运行 Arturo 脚本"
-    bl_description = "用官方 arturo 运行当前文本块；输出写进信息面板"
+    bl_description = "运行当前文本块；输出写进信息面板"
 
     _timer = None
     _run = None

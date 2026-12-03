@@ -101,6 +101,13 @@ def script_info_from_comments(lines) -> V.Dictionary | None:
     return info if isinstance(info, V.Dictionary) else V.Dictionary({})
 
 
+# Identifiers in data comments may be non-ASCII: Arturo words can be written in
+# any language (``;; options: [ 形状: :string « ... ]``), so the key pattern must
+# not be limited to ``[A-Za-z_]`` — doing so silently dropped every documented
+# option in non-Latin vocabularies.
+_DOC_KEY_RE = r"(\w[\w?-]*)\s*:\s*(.*)$"
+
+
 def parse_user_doc_comments(block: V.Block) -> dict[str, Any]:
     """Parse Arturo ``;;`` data comments attached to a function body.
 
@@ -114,7 +121,7 @@ def parse_user_doc_comments(block: V.Block) -> dict[str, Any]:
     while i < len(lines):
         line = lines[i].strip()
         i += 1
-        match = re.match(r"([A-Za-z_][A-Za-z_0-9?-]*)\s*:\s*(.*)$", line)
+        match = re.match(_DOC_KEY_RE, line)
         if not match:
             continue
         key, value = match.group(1), match.group(2).strip()
@@ -153,7 +160,7 @@ def _parse_options(payload: str) -> list[dict[str, Any]]:
         line = raw.strip().rstrip(",")
         if not line:
             continue
-        match = re.match(r"([A-Za-z_][A-Za-z_0-9?-]*)\s*:\s*(.*)$", line)
+        match = re.match(_DOC_KEY_RE, line)
         if not match:
             continue
         name, spec = match.groups()

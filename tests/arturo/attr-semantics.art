@@ -1,0 +1,77 @@
+; 属性语义基准 —— 同一份脚本在「原生 Arturo」和「vendored pyart」上
+; 必须输出完全一样的结果。pyart 若哪天跑偏了，这里会第一时间看出来。
+;
+; 原生：  ./bin/arturo --no-color tests/arturo/attr-semantics.art
+; pyart： python3 -m arturo tests/arturo/attr-semantics.art
+;         （先 cd 到 addon/arturo_blender/vendor/pyart）
+;
+; 结论速查：属性在「最后一个位置参数之前」才会被捞走；
+;          零参数的函数永远捞不到，要补一个占位参数。
+
+f0: $[][ print ["   零参数函数收到:" attr 'opt] ]
+fp: $[placeholder][ print ["   占位参数函数收到:" attr 'opt] ]
+f1: $[a][ print ["   1参数收到:" attr 'opt "| a =" a] ]
+f2: $[a b][ print ["   2参数收到:" attr 'opt "| a =" a "| b =" b] ]
+
+print "A 零参数 + 属性（无占位）    f0.opt:\"X\""
+f0.opt: "X"
+print "B 零参数 + 属性 + null 占位   fp.opt:\"X\" null"
+fp.opt: "X" null
+print "C 零参数 + 属性 + 空串占位    fp.opt:\"X\" \"\""
+fp.opt: "X" ""
+print "D 1参数 属性在参数前          f1.opt:\"X\" 10"
+f1.opt: "X" 10
+print "E 1参数 属性在参数后          f1 10 .opt:\"X\""
+f1 10 .opt: "X"
+print "F 2参数 属性在最前            f2.opt:\"X\" 1 2"
+f2.opt: "X" 1 2
+print "G 2参数 属性夹在中间          f2 1 .opt:\"X\" 2"
+f2 1 .opt: "X" 2
+print "H 2参数 属性在最后            f2 1 2 .opt:\"X\""
+f2 1 2 .opt: "X"
+print "I 独立成句，下一句消费        .opt:\"X\" 换行 f1 10"
+.opt: "X"
+f1 10
+
+; ── 函数签名（数据注释）──────────────────────────────────────────
+; 参数会自动捕获；options / returns 必须手写，不写 info 里就没有。
+; 中文标识符必须和英文一样能解析出来（pyart 曾因正则只认 [A-Za-z_] 全丢掉）。
+带签名: function [
+    物体 :string
+][
+    ;; description: « 签名解析基准
+    ;; options: [
+    ;;      力度: :floating « 中文属性名
+    ;;      mult: :integer « ASCII 属性名
+    ;; ]
+    ;; returns: :block
+
+    return @[物体 ((attr '力度) ?? 0.5) ((attr 'mult) ?? 1)]
+]
+
+print 带签名 "甲"
+print 带签名.力度: 0.9 .mult: 3 "乙"
+info '带签名
+
+; ── 读默认值：?? 是陷阱，switch attr? 才对 ─────────────────────
+; `??` 把 false 也当「没有」，于是显式传 false 会被悄悄换成兜底值。
+; 开关类属性（.免碰撞 .立即应用 …）一旦这么写，调用的人就永远关不掉。
+; `attr?` 只问传没传、不弹栈，`attr` 才弹，所以 false 能原样留住。
+默认: function.inline [属性名 缺省值][
+    let 属性名 (switch attr? 属性名 -> attr 属性名 -> 缺省值)
+]
+
+问号版: function [x :integer][ return (attr '开关) ?? true ]
+安全版: function [x :integer][ 默认 '开关 true  return 开关 ]
+
+print ["?? 不传 →" 问号版 1]
+print ["?? 传true →" 问号版.开关: true 1]
+print ["?? 传false→" 问号版.开关: false 1]
+print ["安全 不传 →" 安全版 1]
+print ["安全 传true →" 安全版.开关: true 1]
+print ["安全 传false→" 安全版.开关: false 1]
+
+; 兜底值是 null 时表示「透传给下一层，让它自己决定」
+透传: function [x :integer][ 默认 '随便 null  return 随便 ]
+print ["透传 不传 →" 透传 1]
+print ["透传 传0.9 →" 透传.随便: 0.9 1]

@@ -21,6 +21,18 @@ try:  # pragma: no cover
 except Exception:  # noqa: BLE001
     bpy = None  # type: ignore
 
+
+def _persistent(fn):
+    """给 handler 盖上 @persistent 戳。
+
+    不盖这个戳的话，用户一打开 .blend（或新建文件），Blender 就把回调全清掉，
+    而我们这边还记着「已安装」—— 事件系统从此静默死亡，连个报错都没有。
+    """
+    if bpy is None:
+        return fn
+    mark = getattr(bpy.app.handlers, "persistent", None)
+    return mark(fn) if mark is not None else fn
+
 # 事件名 → bpy.app.handlers 上的属性名
 HANDLER_MAP = {
     "frame": "frame_change_post",
@@ -48,6 +60,8 @@ class EventBus:
         self._cond = threading.Condition()
         self._installed: dict[str, Callable] = {}
         self._timers: dict[str, dict] = {}
+        #: 注册进 bpy.app.timers 的那个闭包，留着才注销得掉
+        self._timer_tick: Callable | None = None
 
     # ------------------------------------------------------------- 产出
     def emit(self, name: str, data: dict | None = None) -> int:
@@ -97,6 +111,7 @@ class EventBus:
 
         bus = self
 
+        @_persistent
         def _cb(scene=None, depsgraph=None, _name=name):  # bpy handler 签名
             try:
                 data: dict[str, Any] = {}
@@ -131,9 +146,19 @@ class EventBus:
         return sorted(set(self._installed) | set(self._timers))
 
     def clear(self) -> None:
+        """彻底复位：卸掉所有 handler，并把攒下的事件和序号一起清掉。
+
+        只 unsubscribe 不清缓冲的话，下一个脚本一上来就会收到上一个脚本的
+        陈年事件，而且 `since` 游标对不上（序号是接着涨的）。
+        """
         for name in list(self._installed):
             self.unsubscribe(name)
         self._timers.clear()
+        self._stop_timer()
+        with self._cond:
+            self._buf.clear()
+            self._seq = 0
+            self._cond.notify_all()
 
     # ------------------------------------------------------------- 定时器
     def _start_timer(self, interval: float) -> None:
@@ -141,17 +166,36 @@ class EventBus:
         self._timers["timer"] = {"interval": interval}
         if bpy is None:
             return
+        if self._timer_tick is not None:
+            return  # 已经有一个在跑了，上面改掉 interval 就够，别再注册第二个
         bus = self
 
         def _tick():
             cfg = bus._timers.get("timer")
             if cfg is None:
+                bus._timer_tick = None
                 return None  # 注销
             bus.emit("timer", {"interval": cfg["interval"]})
             return cfg["interval"]
 
         try:
             bpy.app.timers.register(_tick, first_interval=interval, persistent=True)
+            self._timer_tick = _tick  # 留引用，否则注销不掉
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _stop_timer(self) -> None:
+        tick, self._timer_tick = self._timer_tick, None
+        if bpy is None or tick is None:
+            return
+        if threading.current_thread() is not threading.main_thread():
+            # 工作线程里不能碰 bpy.app.timers。不要紧：`_timers` 已经清空，
+            # `_tick` 下次触发时拿不到 cfg，会返回 None 自行注销。
+            return
+        try:
+            timers = bpy.app.timers
+            if timers.is_registered(tick):
+                timers.unregister(tick)
         except Exception:  # noqa: BLE001
             pass
 

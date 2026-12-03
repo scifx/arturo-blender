@@ -7,6 +7,8 @@ bash tests/provision.sh          # 下载 Blender + 装界面测试要的 Xvfb/G
 ```
 
 它会在最后打印需要导出的环境变量。**不需要装 arturo** —— 解释器随插件分发。
+细节（下载源、系统库、各参数为什么必须有、Blender 为什么会消失）见
+[`docs/真机环境-如何准备.md`](docs/真机环境-如何准备.md)。
 
 ```bash
 export BLENDER_BIN=~/.cache/bl/blender-5.3.0-linux-x64/blender
