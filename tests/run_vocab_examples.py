@@ -390,22 +390,22 @@ def main() -> int:
                      item.get("segments")) for item in per_edge
                 ]
 
-                vertex_scalar_obj = bpy.data.objects.get("顶点倒角示例")
-                vertex_scalar_mod = (vertex_scalar_obj.modifiers.get("Bevel")
-                                     if vertex_scalar_obj is not None else None)
-                vertex_layer = (vertex_scalar_obj.data.attributes.get("bevel_weight_vert")
-                                if vertex_scalar_obj is not None else None)
-                vertex_weighted = ([i for i, item in enumerate(vertex_layer.data)
+                point_scalar_obj = bpy.data.objects.get("点倒角示例")
+                point_scalar_mod = (point_scalar_obj.modifiers.get("Bevel")
+                                     if point_scalar_obj is not None else None)
+                point_layer = (point_scalar_obj.data.attributes.get("bevel_weight_vert")
+                                if point_scalar_obj is not None else None)
+                point_weighted = ([i for i, item in enumerate(point_layer.data)
                                     if float(item.value) > 0.5]
-                                   if vertex_layer is not None else [])
+                                   if point_layer is not None else [])
 
-                vertex_array_obj = bpy.data.objects.get("逐顶点倒角")
-                vertex_array_result = named_results.get("逐顶点倒角")
-                per_vertex = (vertex_array_result.get("bevels", [])
-                              if isinstance(vertex_array_result, dict) else [])
-                actual_vertices = [
-                    (item.get("vertex"), round(float(item.get("width", -1)), 6),
-                     item.get("segments")) for item in per_vertex
+                point_array_obj = bpy.data.objects.get("逐点倒角")
+                point_array_result = named_results.get("逐点倒角")
+                per_point = (point_array_result.get("bevels", [])
+                              if isinstance(point_array_result, dict) else [])
+                actual_points = [
+                    (item.get("point"), round(float(item.get("width", -1)), 6),
+                     item.get("segments")) for item in per_point
                 ]
 
                 face_scalar_obj = bpy.data.objects.get("面倒角示例")
@@ -442,22 +442,22 @@ def main() -> int:
                         or len(edge_array_obj.modifiers) != 0
                         or edge_array_obj.data.attributes.get(
                             "__arturo_bevel_source_edge") is not None
-                        or vertex_scalar_obj is None
-                        or vertex_scalar_mod is None
-                        or vertex_scalar_mod.limit_method != "WEIGHT"
-                        or vertex_scalar_mod.affect != "VERTICES"
-                        or vertex_scalar_mod.vertex_weight != "bevel_weight_vert"
-                        or vertex_weighted != [0, 1]
-                        or not isinstance(named_results.get("顶点倒角示例"), dict)
-                        or vertex_array_obj is None
-                        or not isinstance(vertex_array_result, dict)
-                        or vertex_array_result.get("applied") is not True
-                        or vertex_array_result.get("selectionKind") != "verts"
-                        or actual_vertices != [(0, 0.05, 1), (1, 0.1, 2), (2, 0.15, 3)]
-                        or len(vertex_array_obj.data.polygons) <= 6
-                        or len(vertex_array_obj.modifiers) != 0
-                        or vertex_array_obj.data.attributes.get(
-                            "__arturo_bevel_source_vertex") is not None
+                        or point_scalar_obj is None
+                        or point_scalar_mod is None
+                        or point_scalar_mod.limit_method != "WEIGHT"
+                        or point_scalar_mod.affect != "VERTICES"
+                        or point_scalar_mod.vertex_weight != "bevel_weight_vert"
+                        or point_weighted != [0, 1]
+                        or not isinstance(named_results.get("点倒角示例"), dict)
+                        or point_array_obj is None
+                        or not isinstance(point_array_result, dict)
+                        or point_array_result.get("applied") is not True
+                        or point_array_result.get("selectionKind") != "verts"
+                        or actual_points != [(0, 0.05, 1), (1, 0.1, 2), (2, 0.15, 3)]
+                        or len(point_array_obj.data.polygons) <= 6
+                        or len(point_array_obj.modifiers) != 0
+                        or point_array_obj.data.attributes.get(
+                            "__arturo_bevel_source_point") is not None
                         or face_scalar_obj is None
                         or face_scalar_mod is None
                         or face_scalar_mod.limit_method != "WEIGHT"
@@ -476,11 +476,11 @@ def main() -> int:
                         or face_array_obj.data.attributes.get(
                             "__arturo_bevel_source_edge") is not None):
                     postcondition_error = (
-                        "expected scalar and array bevels for current edge/vertex/face "
+                        "expected scalar and array bevels for current point/edge/face "
                         "selections; "
                         f"results={bevel_results!r}, edge_weights={edge_weighted}, "
-                        f"vertex_weights={vertex_weighted}, face_weights={face_weighted}, "
-                        f"vertices={actual_vertices}, faces={actual_faces}")
+                        f"point_weights={point_weighted}, face_weights={face_weighted}, "
+                        f"points={actual_points}, faces={actual_faces}")
             elif label == "anim.keyVisibility" and rc == 0:
                 keyed = [value for op_id, value in results
                          if op_id == "anim.keyVisibility"]

@@ -101,6 +101,7 @@ for _key, _doc in {
  "normals":"Incluir as normais dos vértices e das faces nos dados da malha.",
  "parent":"Nome da coleção pai.",
  "passive":"Corpo rígido passivo: não recebe forças, mas bloqueia outros corpos.",
+ "points":"Aplicar o chanfro aos pontos selecionados no momento; use .points.",
  "path":"Restringir a limpeza ou a interpolação a este caminho de propriedade.",
  "pattern":"Padrão glob para filtrar arquivos ao importar uma pasta.",
  "percentage":"Escala da resolução em porcentagem; reduza para prévias rápidas.",

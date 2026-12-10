@@ -161,8 +161,8 @@ def _bevel_values(value, param: str, *, integer: bool = False):
 
     is_array = isinstance(value, (list, tuple))
     raw_values = list(value) if is_array else [value]
-    expect = ("正整数，或与选中顶点 / 边 / 面一一对应的正整数数组" if integer else
-              "有限非负数字，或与选中顶点 / 边 / 面一一对应的数字数组")
+    expect = ("正整数，或与选中点 / 边 / 面一一对应的正整数数组" if integer else
+              "有限非负数字，或与选中点 / 边 / 面一一对应的数字数组")
     if not raw_values:
         raise OpError("bad_type", op="modifier.bevel", param=param,
                       expect=expect, got=repr(value))
@@ -310,9 +310,9 @@ def _apply_bevel_arrays(ob, edge_indices: list[int], widths: list[float],
     return dict(_bl.obj_info(ob), modifier=None, applied=True, bevels=bevels)
 
 
-def _apply_bevel_vertex_arrays(ob, vertex_indices: list[int], widths: list[float],
-                               segments: list[int]) -> dict:
-    """Bake per-vertex bevels into mesh geometry with BMesh."""
+def _apply_bevel_point_arrays(ob, point_indices: list[int], widths: list[float],
+                              segments: list[int]) -> dict:
+    """Bake per-point bevels into mesh geometry with BMesh."""
     import bmesh  # noqa: PLC0415
 
     me = _bl.mesh_of(ob)
@@ -323,43 +323,42 @@ def _apply_bevel_vertex_arrays(ob, vertex_indices: list[int], widths: list[float
         bm.from_mesh(me)
         bm.verts.ensure_lookup_table()
         bm.verts.index_update()
-        for index in vertex_indices:
+        for index in point_indices:
             if not 0 <= index < len(bm.verts):
                 raise OpError("bad_index", index=index, count=len(bm.verts))
 
-        layer_name = "__arturo_bevel_source_vertex"
+        layer_name = "__arturo_bevel_source_point"
         suffix = 1
         while bm.verts.layers.int.get(layer_name) is not None:
-            layer_name = f"__arturo_bevel_source_vertex_{suffix}"
+            layer_name = f"__arturo_bevel_source_point_{suffix}"
             suffix += 1
         source_layer = bm.verts.layers.int.new(layer_name)
         source_coords = {}
-        for vertex in bm.verts:
-            source_layer_value = vertex.index
-            vertex[source_layer] = source_layer_value
-        for index in vertex_indices:
+        for point in bm.verts:
+            point[source_layer] = point.index
+        for index in point_indices:
             source_coords[index] = bm.verts[index].co.copy()
 
-        for index, width, segment_count in zip(vertex_indices, widths, segments):
+        for index, width, segment_count in zip(point_indices, widths, segments):
             if width == 0:
-                bevels.append({"vertex": index, "width": width,
+                bevels.append({"point": index, "width": width,
                                "segments": segment_count, "applied": False})
                 continue
             origin = source_coords[index]
-            candidates = [vertex for vertex in bm.verts
-                          if vertex.is_valid and vertex[source_layer] == index]
+            candidates = [point for point in bm.verts
+                          if point.is_valid and point[source_layer] == index]
             if not candidates:
                 raise OpError("blender_error",
-                              detail=f"逐顶点倒角时找不到原顶点 {index} 的后代")
-            target = min(candidates, key=lambda vertex: (vertex.co - origin).length_squared)
+                              detail=f"逐点倒角时找不到原点 {index} 的后代")
+            target = min(candidates, key=lambda point: (point.co - origin).length_squared)
             if (target.co - origin).length > 1e-6:
                 raise OpError("blender_error",
-                              detail=f"逐顶点倒角时找不到原顶点 {index} 的剩余顶点")
+                              detail=f"逐点倒角时找不到原点 {index} 的剩余点")
             bmesh.ops.bevel(bm, geom=[target], offset=float(width),
                             segments=int(segment_count), profile=0.5,
                             clamp_overlap=True, loop_slide=True,
                             affect="VERTICES")
-            bevels.append({"vertex": index, "width": width,
+            bevels.append({"point": index, "width": width,
                            "segments": segment_count, "applied": True})
 
         bm.normal_update()
@@ -370,7 +369,7 @@ def _apply_bevel_vertex_arrays(ob, vertex_indices: list[int], widths: list[float
     except OpError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise OpError("blender_error", detail=f"逐顶点倒角失败（{ob.name}）：{exc}") from exc
+        raise OpError("blender_error", detail=f"逐点倒角失败（{ob.name}）：{exc}") from exc
     finally:
         bm.free()
 
@@ -453,21 +452,21 @@ def _apply_bevel_face_arrays(ob, face_indices: list[int], widths: list[float],
           A("width", "any", "单个倒角宽度；也可给与当前选区一一对应的数组"),
           A("segments", "any", "单个分段数；也可给与当前选区一一对应的数组")),
     opts=(O("name", "string", None, "修改器名称（数组逐元素模式不创建修改器）"),
-          O("verts", "bool", False, "对当前选中的顶点倒角；裸写 .顶点"),
+          O("points", "bool", False, "对当前选中的点倒角；裸写 .点"),
           O("edges", "bool", False, "对当前选中的边倒角；裸写 .边"),
           O("faces", "bool", False, "对当前选中的面倒角；裸写 .面"),
           O("angle", "number", None,
             "只倒夹角大于这个度数的边，平缓的接缝留着不动")),
-    returns="dict", doc="给整个物体或当前顶点/边/面选区倒角；.顶点 / .边 / .面 是纯开关；面选区展开为边界边；宽度和段数可各用单值或逐选区数组",
+    returns="dict", doc="给整个物体或当前点 / 边 / 面选区倒角；.点 / .边 / .面 是纯开关；面选区展开为边界边；宽度和段数可各用单值或逐选区数组",
     examples=("倒角 柱子 0.02 3",
               "按编号选.边 柱子 [0 1 2] | 倒角.边 0.05 4",
               "按编号选.边 柱子 [0 1 2] | 倒角.边 [0.02 0.04 0.06] [1 2 3]",
-              "按编号选.点 柱子 [0 1] | 倒角.顶点 0.05 2",
+              "按编号选.点 柱子 [0 1] | 倒角.点 0.05 2",
               "按编号选.面 柱子 [0 1] | 倒角.面 [0.02 0.04] [1 2]",
               "倒角.角度: 45 柱子 0.02 3"),
     attributes_before_last=True)
 def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
-                   verts=False, edges=False, faces=False, angle=None):
+                   points=False, edges=False, faces=False, angle=None):
     import math
 
     widths, widths_are_array = _bevel_values(width, "width")
@@ -476,18 +475,18 @@ def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
     array_mode = widths_are_array or segments_are_array
 
     selected_modes = [kind for kind, enabled in
-                      (("verts", verts), ("edges", edges), ("faces", faces))
+                      (("verts", points), ("edges", edges), ("faces", faces))
                       if enabled]
     if len(selected_modes) > 1:
         raise OpError("bad_type", op="modifier.bevel", param="selectionKind",
-                      expect=".顶点 / .边 / .面 只能选一种",
+                      expect=".点 / .边 / .面 只能选一种",
                       got=" / ".join(selected_modes))
     kind = selected_modes[0] if selected_modes else None
 
     if array_mode and kind is None:
         param = "width" if widths_are_array else "segments"
         raise OpError("bad_type", op="modifier.bevel", param=param,
-                      expect="标量；逐元素数组必须配合 .顶点 / .边 / .面 之一",
+                      expect="标量；逐元素数组必须配合 .点 / .边 / .面 之一",
                       got="数组")
 
     if kind is not None:
@@ -520,7 +519,7 @@ def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
                     result = _apply_bevel_arrays(
                         ob, selected, aligned_widths, aligned_segments)
                 elif kind == "verts":
-                    result = _apply_bevel_vertex_arrays(
+                    result = _apply_bevel_point_arrays(
                         ob, selected, aligned_widths, aligned_segments)
                 else:
                     result = _apply_bevel_face_arrays(

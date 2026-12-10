@@ -147,6 +147,7 @@
     "normal": "Cutting-plane normal; defaults to [0 0 1] (a horizontal plane).",
     "normals": "Include both vertex and face normals in the mesh data.",
     "passive": "Make the rigid body passive: it is not driven by forces but blocks other bodies.",
+    "points": "Apply beveling to the currently selected points.",
     "pattern": "Glob pattern used to filter files when importing a folder.",
     "recursive": "Include objects from child collections.",
     "remove": "Remove the objects from the current selection.",
@@ -665,9 +666,10 @@
     },
     "modifier.bevel": {
       "word": "bevel",
-      "doc": "Bevel the whole object, or use .verts, .edges, or .faces for the current selection; width and segments accept scalars or per-component arrays, with faces expanded to their boundary edges",
+      "doc": "Bevel the whole object, or use .points, .edges, or .faces for the current selection; width and segments accept scalars or per-component arrays, with faces expanded to their boundary edges",
       "example": [
-        "bevel pillar 0.02 3"
+        "bevel pillar 0.02 3",
+        "selectByIndex.verts pillar [0 1] | bevel.points 0.05 2"
       ]
     },
     "modifier.array": {

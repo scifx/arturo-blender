@@ -449,9 +449,9 @@ def _cleanup_ring_select_probe() -> None:
 
 def _prepare_bevel_component_probe() -> None:
     for name, location, kind, indices in (
-            ("BevVertScalar", (70, 0, 0), "verts", [0, 1]),
+            ("BevPointScalar", (70, 0, 0), "verts", [0, 1]),
             ("BevFaceScalar", (73, 0, 0), "faces", [0, 1]),
-            ("BevVertArray", (76, 0, 0), "verts", [2, 0, 1]),
+            ("BevPointArray", (76, 0, 0), "verts", [2, 0, 1]),
             # Opposite faces permit different per-face values without a shared edge.
             ("BevFaceArray", (79, 0, 0), "faces", [2, 0]),
             ("BevFaceConflict", (82, 0, 0), "faces", [1, 0])):
@@ -1362,16 +1362,16 @@ CASES: list[tuple] = [
     (None, lambda: _set_bevel_edge_selection("BevA", [5]), None, None),
     ("modifier.bevel", {"objects": "BevA", "width": 0.1, "segments": 2},
      {"edges": True}, lambda r: _bevel_weighted("BevA") == 1),
-    # .顶点 / .面 同样是无值开关，标量用权重限制的非破坏修改器。
+    # .点 / .面 同样是无值开关，标量用权重限制的非破坏修改器。
     (None, _prepare_bevel_component_probe, None, None),
-    ("modifier.bevel", {"objects": "BevVertScalar", "width": 0.1, "segments": 2},
-     {"verts": True},
-     lambda r: _mod_of("BevVertScalar").affect == "VERTICES"
-     and _mod_of("BevVertScalar").limit_method == "WEIGHT"
-     and _mod_of("BevVertScalar").vertex_weight == "bevel_weight_vert"
-     and sum(1 for d in bpy.data.objects["BevVertScalar"].data.attributes[
+    ("modifier.bevel", {"objects": "BevPointScalar", "width": 0.1, "segments": 2},
+     {"points": True},
+     lambda r: _mod_of("BevPointScalar").affect == "VERTICES"
+     and _mod_of("BevPointScalar").limit_method == "WEIGHT"
+     and _mod_of("BevPointScalar").vertex_weight == "bevel_weight_vert"
+     and sum(1 for d in bpy.data.objects["BevPointScalar"].data.attributes[
          "bevel_weight_vert"].data if d.value > 0.5) == 2
-     and _eval_faces("BevVertScalar") > 6),
+     and _eval_faces("BevPointScalar") > 6),
     ("modifier.bevel", {"objects": "BevFaceScalar", "width": 0.1, "segments": 2},
      {"faces": True},
      lambda r: _mod_of("BevFaceScalar").affect == "EDGES"
@@ -1381,19 +1381,19 @@ CASES: list[tuple] = [
      and _eval_faces("BevFaceScalar") > 6),
     # 数组按点 / 面编号升序逐项配对，直接写入网格而非创建修改器。
     ("modifier.bevel",
-     {"objects": "BevVertArray", "width": [0.05, 0.1, 0.15],
+     {"objects": "BevPointArray", "width": [0.05, 0.1, 0.15],
       "segments": [1, 2, 3]},
-     {"verts": True},
+     {"points": True},
      lambda r: r.get("applied") is True and r.get("modifier") is None
      and r.get("selectionKind") == "verts"
      and r.get("bevels") == [
-         {"vertex": 0, "width": 0.05, "segments": 1, "applied": True},
-         {"vertex": 1, "width": 0.1, "segments": 2, "applied": True},
-         {"vertex": 2, "width": 0.15, "segments": 3, "applied": True}]
-     and len(bpy.data.objects["BevVertArray"].data.polygons) > 6
-     and not mods("BevVertArray")
-     and bpy.data.objects["BevVertArray"].data.attributes.get(
-         "__arturo_bevel_source_vertex") is None),
+         {"point": 0, "width": 0.05, "segments": 1, "applied": True},
+         {"point": 1, "width": 0.1, "segments": 2, "applied": True},
+         {"point": 2, "width": 0.15, "segments": 3, "applied": True}]
+     and len(bpy.data.objects["BevPointArray"].data.polygons) > 6
+     and not mods("BevPointArray")
+     and bpy.data.objects["BevPointArray"].data.attributes.get(
+         "__arturo_bevel_source_point") is None),
     ("modifier.bevel",
      {"objects": "BevFaceArray", "width": [0.05, 0.1], "segments": [1, 2]},
      {"faces": True},
