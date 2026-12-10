@@ -101,7 +101,7 @@ for p in me.polygons:
                             for k in range(p.loop_total))
 
 invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
-sel_n = invoke("mesh.selected", {"object": "Cube"}, {"kind": "faces"})["count"]
+sel_n = invoke("mesh.selected", {"object": "Cube"}, {"faces": True})["count"]
 invoke("mesh.extrude", {"objects": "Cube", "offset": 0.5}, {})
 me = ob.data
 
@@ -157,7 +157,7 @@ check("顶点组权重还对", [got.get(i) for i in range(4)] == [0.25, 0.5, 0.7
 print("\n[内插]")
 ob, me = build()
 n_before = len({p.material_index for p in me.polygons})
-invoke("mesh.selectAll", {"object": "Cube"}, {"kind": "faces"})
+invoke("mesh.selectAll", {"objects": "Cube"}, {"faces": True})
 invoke("mesh.inset", {"objects": "Cube", "thickness": 0.2}, {})
 me = ob.data
 check("UV 层还在", len(me.uv_layers) == 2)
@@ -186,7 +186,7 @@ coord_of_weight = {}
 for i, d in enumerate(me.attributes["权重"].data):
     coord_of_weight[round(d.value, 4)] = tuple(round(c, 4) for c in me.vertices[i].co)
 invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
-invoke("mesh.delete", {"object": "Cube"}, {"kind": "faces"})
+invoke("mesh.delete", {"objects": "Cube"}, {"faces": True})
 me = ob.data
 ok = True
 for i, d in enumerate(me.attributes["权重"].data):
@@ -208,8 +208,9 @@ before = (len(me.uv_layers), len(ob.vertex_groups),
           sum(1 for e in me.edges if e.use_edge_sharp),
           sum(1 for e in me.edges if e.use_seam),
           len(me.vertices), len(me.polygons))
-invoke("mesh.selectAll", {"object": "Cube"}, {"kind": "verts"})
-invoke("mesh.move", {"object": "Cube", "offset": [1, 0, 0]}, {})
+invoke("mesh.selectAll", {"objects": "Cube"}, {"verts": True})
+invoke("mesh.move", {"objects": "Cube", "position": [1, 0, 0]},
+       {"verts": True, "increment": True})
 me = ob.data
 after = (len(me.uv_layers), len(ob.vertex_groups),
          len(me.shape_keys.key_blocks), me.get("项目号"),
@@ -233,7 +234,7 @@ ob2 = bpy.data.objects.new("有松散边", me2)
 bpy.context.collection.objects.link(ob2)
 check("起手确实有那条松散边",
       any(tuple(sorted(e.vertices)) == (4, 5) for e in me2.edges))
-invoke("mesh.selectAll", {"object": "有松散边"}, {"kind": "faces"})
+invoke("mesh.selectAll", {"objects": "有松散边"}, {"faces": True})
 invoke("mesh.extrude", {"objects": "有松散边", "offset": 0.5}, {})
 me2 = ob2.data
 has_loose = any(tuple(sorted(e.vertices)) == (4, 5) for e in me2.edges)

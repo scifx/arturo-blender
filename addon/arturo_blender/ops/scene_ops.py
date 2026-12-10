@@ -7,6 +7,14 @@ import math
 from ..core.registry import A, O, OpError, op
 from . import _bl
 
+# Blender 5.3 Object.type identifiers. Older versions may not expose newer
+# types; filters always compare against the target Blender's actual object type.
+OBJECT_TYPES = (
+    "MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD",
+    "VOLUME", "GREASEPENCIL", "ARMATURE", "LATTICE", "EMPTY", "LIGHT",
+    "LIGHT_PROBE", "CAMERA", "SPEAKER",
+)
+
 
 def _fps(sc) -> float:
     """有效帧率 = fps / fps_base。
@@ -17,6 +25,17 @@ def _fps(sc) -> float:
     r = sc.render
     base = float(getattr(r, "fps_base", 1.0) or 1.0)
     return round(float(getattr(r, "fps", 24)) / base, 6)
+
+
+def _flag_choice(op_id, param, choices, default):
+    """从互斥的中文布尔开关中取出模式；不写时保留操作默认值。"""
+    selected = [(value, label) for value, enabled, label in choices if enabled]
+    if len(selected) > 1:
+        labels = [label for _value, _enabled, label in choices]
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="只能启用一个：" + " / ".join(labels),
+                      got=" / ".join(label for _value, label in selected))
+    return selected[0][0] if selected else default
 
 
 @op("scene.info", args=(), opts=(), returns="dict", doc="读取当前场景的总体信息")
@@ -62,7 +81,9 @@ def scene_now():
 
 
 @op("scene.objects", args=(),
-    opts=(O("type", "string", None, "只列某种类型，如 MESH / CAMERA / LIGHT"),),
+    opts=(O("type", "string", None,
+            "只列这种 Blender Object.type；枚举因版本而异",
+            choices=OBJECT_TYPES),),
     returns="block", doc="列出场景里的物体")
 def scene_objects(type=None):  # noqa: A002
     out = []
@@ -73,20 +94,65 @@ def scene_objects(type=None):  # noqa: A002
     return out
 
 
-@op("object.selected", args=(), opts=(),
-    returns="block", doc="列出此刻在视图里被选中的物体",
-    examples=("选中的 | 隐藏",))
-def object_selected():
+_SELECTED_LEVELS = (O("verts", "bool", False, "读取所选点"),
+                    O("edges", "bool", False, "读取所选边"),
+                    O("faces", "bool", False, "读取所选面"),
+                    O("elements", "bool", False, "读取所选连通网格元素"))
+
+
+@op("object.selected",
+    args=(A("objects", "objects", "物体或物体集；写 null 时读取当前选择", nullable=True),),
+    opts=_SELECTED_LEVELS, returns="any",
+    doc="读取物体信息或网格选区；点 / 边 / 面层级返回 Blender 当前选中编号（编辑模式读取实时选区），可直接管道给对应网格操作；元素层级沿用 Arturo 选区；默认物体层级，传 null 时读取场景当前选择",
+    examples=('选中的.面 "板" | print',))
+def object_selected(objects, verts=False, edges=False, faces=False, elements=False):
+    # 刷新父级刚变换后的 matrix_world，保证返回最新世界位置。
+    b = _bl.bpy()
+    try:
+        b.context.view_layer.update()
+    except Exception:  # noqa: BLE001
+        pass
+    chosen = [(kind, enabled) for kind, enabled in
+              (("verts", verts), ("edges", edges), ("faces", faces),
+               ("elements", elements)) if enabled]
+    if len(chosen) > 1:
+        labels = {"verts": "点", "edges": "边", "faces": "面",
+                  "elements": "元素"}
+        raise OpError("bad_type", op="object.selected", param="selectionKind",
+                      expect="点 / 边 / 面 / 元素只能选一种",
+                      got=" / ".join(labels[k] for k, _ in chosen))
+    kind = chosen[0][0] if chosen else "object"
+
+    if objects is None:
+        candidates = list(_bl.scene().objects)
+        if kind == "object":
+            obs = []
+            for ob in candidates:
+                try:
+                    selected = bool(ob.select_get())
+                except Exception:  # noqa: BLE001
+                    selected = bool(getattr(ob, "_selected", False))
+                if selected:
+                    obs.append(ob)
+        else:
+            obs = [ob for ob in candidates if _bl.read_selection(
+                ob, kind, required=False)]
+        is_many = True
+    else:
+        obs = _bl.resolve_objects(objects, required=False)
+        is_many = isinstance(objects, (list, tuple))
+
     out = []
-    for ob in _bl.scene().objects:
-        try:
-            if ob.select_get():
-                out.append(_bl.obj_info(ob, with_mesh=False))
-        except Exception:  # noqa: BLE001
-            # 替身/无 view_layer 的环境拿不到选中态，退回内部标记
-            if getattr(ob, "_selected", False):
-                out.append(_bl.obj_info(ob, with_mesh=False))
-    return out
+    for ob in obs:
+        info = _bl.obj_info(ob)
+        if kind == "object":
+            out.append(info)
+        else:
+            indices = _bl.read_selection(ob, kind, required=False)
+            out.append(dict(info, kind=kind, count=len(indices), indices=indices))
+    if objects is None or is_many:
+        return out
+    return out[0] if out else {}
 
 
 def _glob(pattern: str, name: str) -> bool:
@@ -95,7 +161,9 @@ def _glob(pattern: str, name: str) -> bool:
 
 
 @op("object.find", args=(A("pattern", "string", "名字通配，如 shard* 或 *"),),
-    opts=(O("type", "string", None, "只要某种类型，如 MESH / LIGHT"),
+    opts=(O("type", "string", None,
+            "只找这种 Blender Object.type；枚举因版本而异",
+            choices=OBJECT_TYPES),
           O("collection", "string", None, "只在某个集合里找")),
     returns="block", doc="按名字通配（和类型）找出一批物体",
     examples=('找物体 "shard*"', '找物体.类型: "MESH" "*"'))
@@ -186,28 +254,19 @@ def object_show(objects, viewport=False, render=False, select=False):
     return _vis(objects, False, viewport, render, select)
 
 
-@op("object.get", args=(A("object", "object", "物体名或物体字典"),), opts=(),
-    returns="dict", doc="读取一个物体的详细信息（含网格统计）")
-def object_get(object):  # noqa: A002
-    b = _bl.bpy()
-    try:
-        # 父级刚改过平移/旋转/缩放时，子物体的 matrix_world 可能还是上一帧；
-        # 读取“世界位置”前刷新依赖图，确保返回的是这次变换的结果。
-        b.context.view_layer.update()
-    except Exception:  # noqa: BLE001
-        pass
-    return _bl.obj_info(_bl.resolve_object(object))
-
-
-@op("object.delete", args=(A("objects", "objects", "一个或一批要删除的物体"),),
-    opts=(), returns="any", doc="删掉物体")
 def object_delete(objects):
+    """内部删除实现；用户入口统一为 mesh.delete（词：删除）。"""
     out = []
     for ob in _bl.resolve_objects(objects):
         name = ob.name
         _bl.clear_selection(name)
         data = getattr(ob, "data", None)
+        helpers = [getattr(mod, "mirror_object", None)
+                   for mod in getattr(ob, "modifiers", ())]
         _bl.bpy().data.objects.remove(ob, do_unlink=True)
+        from .modifier_ops import _cleanup_mirror_helper  # noqa: PLC0415
+        for helper in helpers:
+            _cleanup_mirror_helper(helper)
         if data is not None and getattr(data, "users", 0) == 0:
             try:
                 _bl.bpy().data.meshes.remove(data)
@@ -246,35 +305,47 @@ def _set_loc(ob, location, relative):
     return _bl.obj_info(ob, with_mesh=False)
 
 
-@op("object.moveTo", args=(A("object", "object", "物体"), A("location", "vec3", "放到哪 [x y z]")),
-    opts=(), returns="dict", doc="把物体放到某个坐标",
-    examples=("移到 柱子 [0 0 2]",))
+def _move_world(ob, offset):
+    """按世界位移移动物体，并在有父级时保留正确的局部 location。"""
+    import bpy
+
+    # 刚设置过 location / parent 的物体，其 matrix_world 可能还没刷新。
+    # 先更新依赖图，否则会把旧世界位置当作起点，覆盖刚写入的位置。
+    view_layer = getattr(bpy.context, "view_layer", None)
+    update = getattr(view_layer, "update", None)
+    if update is not None:
+        update()
+
+    matrix = getattr(ob, "matrix_world", None)
+    # fakebpy 没有可写的世界矩阵；无父级的离线操作仍可直接改 location。
+    if matrix is None or not hasattr(matrix, "copy"):
+        return _set_loc(ob, offset, True)
+
+    from mathutils import Vector
+
+    world = matrix.copy()
+    world.translation = world.translation + Vector(offset)
+    ob.matrix_world = world
+    bpy.context.view_layer.update()
+    return _bl.obj_info(ob, with_mesh=False)
+
+
 def object_move_to(object, location):  # noqa: A002
+    """旧的单物体定位辅助实现；语言入口已并入 mesh.move（词：移动）。"""
     return _set_loc(_bl.resolve_object(object), location, False)
 
 
-SPACES = {
-    "世界": "WORLD", "world": "WORLD", "全局": "WORLD", "global": "WORLD",
-    "局部": "LOCAL", "local": "LOCAL", "自身": "LOCAL",
-    "父级": "PARENT", "parent": "PARENT",
-}
-
-
-@op("object.move", args=(A("objects", "objects", "物体，一个或一批"),
-                         A("offset", "vec3", "挪多少 [x y z]")),
-    opts=(O("space", "string", None,
-            "按谁的坐标轴走：世界（默认）/ 局部 / 父级"),),
-    returns="any", doc="把物体挪一段距离（相对当前位置）。一个或一批都行",
-    examples=("平移 柱子 [0 0 0.5]",
-              '平移.坐标系: "局部" 柱子 [0 0 1]',
-              '找物体 "灯*" | 平移 [0 0 0.2]'))
-def object_move(objects, offset, space=None):
-    mode = _bl.lookup(SPACES, space, "坐标系") if space else "WORLD"
+def object_move(objects, offset, world=False, local=False, parent=False):
+    """内部物体相对移动辅助；语言入口统一为 mesh.move（词：移动）。"""
+    mode = _flag_choice("mesh.move", "space", (
+        ("WORLD", world, "世界"), ("LOCAL", local, "局部"),
+        ("PARENT", parent, "父级")), "WORLD")
 
     def one(ob):
-        # 局部/父级坐标系要按**各自**的朝向换算，不能算一次用到底
+        # 先换成世界位移，再改 matrix_world；对有父级的物体，location 是局部坐标，
+        # 不能把世界位移直接加到它上面。
         d = _rotate_offset(ob, offset, mode) if mode != "WORLD" else offset
-        return _set_loc(ob, d, True)
+        return _move_world(ob, d)
 
     return _bl.fan_out(objects, one)
 
@@ -306,13 +377,8 @@ def _rotate_offset(ob, offset, mode: str):
     return tuple(q @ Vector(d))
 
 
-@op("object.rotate", args=(A("objects", "objects", "物体，一个或一批"),
-                           A("rotation", "vec3", "角度 [x y z]")),
-    opts=(O("relative", "bool", False, "在当前角度上叠加"),),
-    returns="any", doc="旋转物体（角度制）。一个或一批都行",
-    examples=("旋转 柱子 [0 0 30]",
-              '找物体 "柱*" | 旋转.相对 [0 0 15]'))
 def object_rotate(objects, rotation, relative=False):
+    """旧的物体旋转辅助实现；语言入口已并入 mesh.rotate（词：旋转）。"""
     rad = tuple(math.radians(a) for a in rotation)
 
     def one(ob):
@@ -323,13 +389,8 @@ def object_rotate(objects, rotation, relative=False):
     return _bl.fan_out(objects, one)
 
 
-@op("object.scale", args=(A("objects", "objects", "物体，一个或一批"),
-                          A("factor", "vec3", "倍数 [x y z]")),
-    opts=(O("relative", "bool", False, "在当前缩放上叠加"),),
-    returns="any", doc="缩放物体。一个或一批都行",
-    examples=("缩放 柱子 [1 1 2]",
-              '找物体 "碎块_*" | 缩放 [0.9 0.9 0.9]'))
 def object_scale(objects, factor, relative=False):
+    """旧的物体缩放辅助实现；语言入口已并入 mesh.scale（词：缩放）。"""
     def one(ob):
         if relative:
             ob.scale = tuple(ob.scale[i] * factor[i] for i in range(3))
@@ -411,13 +472,18 @@ def object_parent(child, parent, keepTransform=True):  # noqa: N803
 
 
 @op("object.select", args=(A("objects", "objects", "一个或一批物体"),),
-    opts=(O("mode", "string", "set", "set / add / remove"),
+    opts=(O("replace", "bool", False, "替换当前选择（默认）"),
+          O("add", "bool", False, "追加到当前选择"),
+          O("remove", "bool", False, "从当前选择中移除"),
           O("active", "bool", True, "同时设为活动物体")),
-    returns="any", doc="在 Blender 界面里选中物体")
-def object_select(objects, mode="set", active=True):
+    returns="any", doc="在 Blender 界面里选中物体；选择方式用互斥开关指定",
+    examples=("选中物体 目标", "选中物体.追加 目标", "选中物体.移除 目标"))
+def object_select(objects, replace=False, add=False, remove=False, active=True):
     b = _bl.bpy()
     obs = _bl.resolve_objects(objects)
-    mode = str(mode).lower()
+    mode = _flag_choice("object.select", "mode", (
+        ("set", replace, "替换"), ("add", add, "追加"),
+        ("remove", remove, "移除")), "set")
     if mode == "set":
         for o in _bl.scene().objects:
             try:
@@ -482,31 +548,31 @@ def collection_link(objects, collection, move=True, new=False):
     return _bl.shaped(objects, out)
 
 
-ORIGINS = {
-    "几何中心": "ORIGIN_GEOMETRY", "geometry": "ORIGIN_GEOMETRY",
-    "中心": "ORIGIN_GEOMETRY", "包围盒": "ORIGIN_GEOMETRY",
-    "质心": "ORIGIN_CENTER_OF_MASS", "mass": "ORIGIN_CENTER_OF_MASS",
-    "重心": "ORIGIN_CENTER_OF_MASS",
-    "体积中心": "ORIGIN_CENTER_OF_VOLUME", "volume": "ORIGIN_CENTER_OF_VOLUME",
-    "游标": "ORIGIN_CURSOR", "cursor": "ORIGIN_CURSOR",
-}
-
-
 @op("object.origin",
-    args=(A("objects", "objects", "物体或物体表"),),
-    opts=(O("mode", "string", None,
-            "挪到哪：几何中心（默认）/ 质心 / 体积中心 / 游标"),
-          O("position", "vec3", None,
-            "直接指定世界坐标，给了就忽略 mode")),
+    args=(A("objects", "objects", "物体或物体表"),
+          A("position", "vec3", "原点的世界坐标 [x y z]；写 null 时按模式开关设置",
+            nullable=True)),
+    opts=(O("geometry", "bool", False, "移到几何中心（默认）"),
+          O("mass", "bool", False, "移到质心"),
+          O("volume", "bool", False, "移到体积中心"),
+          O("cursor", "bool", False, "移到 3D 游标")),
     returns="any", main_thread=True,
-    doc="设置物体中点（原点）。刚体的质心就取这里，摆错了物体会绕着怪轴转",
-    examples=("物体中点 杯子",
-              '物体中点.方式: "质心" 杯子',
-              "物体中点.位置: [0 0 0] 杯子"))
-def object_origin(objects, mode=None, position=None):
+    doc="设置物体中点（原点）。传世界坐标直接定位；传 null 时按模式开关设置，默认几何中心",
+    examples=("物体中点 杯子 [0 0 0]",
+              "物体中点.质心 杯子 null",
+              "创建立方体 0 [0 0 1] | 物体中点 [0 0 0] | 旋转 [0 45 0]"),
+    attributes_before_last=True)
+def object_origin(objects, position, geometry=False, mass=False, volume=False,
+                  cursor=False):
     import bpy
 
     obs = _bl.resolve_objects(objects)
+    origin_kind = None if position is not None else _flag_choice(
+        "object.origin", "mode", (
+            ("ORIGIN_GEOMETRY", geometry, "几何中心"),
+            ("ORIGIN_CENTER_OF_MASS", mass, "质心"),
+            ("ORIGIN_CENTER_OF_VOLUME", volume, "体积中心"),
+            ("ORIGIN_CURSOR", cursor, "游标")), "ORIGIN_GEOMETRY")
     out = []
     for ob in obs:
         bpy.ops.object.select_all(action="DESELECT")
@@ -524,8 +590,7 @@ def object_origin(objects, mode=None, position=None):
             finally:
                 sc.cursor.location = keep
         else:
-            kind = _bl.lookup(ORIGINS, mode, "方式") if mode else "ORIGIN_GEOMETRY"
-            bpy.ops.object.origin_set(type=kind)
+            bpy.ops.object.origin_set(type=origin_kind)
         out.append({"name": ob.name,
                     "origin": [round(c, 6) for c in ob.location]})
     return _bl.shaped(objects, out)

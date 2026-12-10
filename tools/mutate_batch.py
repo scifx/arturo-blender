@@ -35,15 +35,17 @@ MUTATIONS = [
      "    return results[0] if results else {}",
      "    return results"),
 
-    ("局部坐标系按第一个物体算一次，所有物体共用", "scene_ops.py",
-     '        d = _rotate_offset(ob, offset, mode) if mode != "WORLD" else offset',
-     '        d = _rotate_offset(_bl.resolve_objects(objects)[0], offset, mode) \\\n'
-     '            if mode != "WORLD" else offset'),
+    ("局部坐标系按第一个物体算一次，所有物体共用", "meshedit_ops.py",
+     '                delta = (target if space == "WORLD"\n'
+     '                         else _object_local_direction_to_world(ob, target))',
+     '                delta = (target if space == "WORLD"\n'
+     '                         else _object_local_direction_to_world(obs[0], target))'),
 
     ("挤出：所有物体都拿第一个物体的选区", "meshedit_ops.py",
-     '        sel = _bl.get_selection(ob, "faces")\n        before = len(faces)',
-     '        sel = _bl.get_selection(_bl.resolve_objects(objects)[0], "faces")\n'
-     '        before = len(faces)'),
+     '        selected = _bl.get_selection(ob, kind)\n'
+     '        before = (len(verts_), len(edges_), len(faces_))',
+     '        selected = _bl.get_selection(_bl.resolve_objects(objects)[0], kind)\n'
+     '        before = (len(verts_), len(edges_), len(faces_))'),
 
     ("内插：所有物体都拿第一个物体的选区", "meshedit_ops.py",
      '        verts, edges, faces = _bl.read_mesh(ob)\n'

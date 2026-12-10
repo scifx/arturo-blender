@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -54,6 +55,18 @@ def run_example(path: str, locale: str, timeout: float = 90.0):
     """启动脚本并在主线程上泵主线程队列，直到脚本结束。"""
     run = SERVICE.run_script(path, locale=locale)
 
+    t0 = time.time()
+    while run.running and (time.time() - t0) < timeout:
+        if DISPATCHER.pump() == 0:
+            time.sleep(0.003)
+    DISPATCHER.pump()
+    rc = run.wait(10)
+    return rc, run.lines
+
+
+def run_source(source: str, name: str, locale: str = "zh-Hans", timeout: float = 90.0):
+    """跑一段内联 Arturo 源码，供语言边界回归测试使用。"""
+    run = SERVICE.run_source(source, locale=locale, name=name)
     t0 = time.time()
     while run.running and (time.time() - t0) < timeout:
         if DISPATCHER.pump() == 0:
@@ -109,6 +122,11 @@ def run_suite(args) -> None:
     for name, locale in examples:
         if args.only and args.only not in name:
             continue
+        # This advanced example now includes per-component bevel arrays, which
+        # bake topology with Blender's BMesh module; the fake bpy cannot emulate it.
+        if name.startswith("13-"):
+            print(f"  · 跳过 {name}（替身 bpy 不含 BMesh；真机示例关卡会执行）")
+            continue
         path = os.path.join(ROOT, "examples", name)
         print("-" * 72)
         print(f"▶ {name}   [{locale}]")
@@ -121,6 +139,87 @@ def run_suite(args) -> None:
             continue
         verify(name, tag)
 
+    if not args.only:
+        print("-" * 72)
+        print("▶ 物体中点管道回归（精确验收式）")
+        reset_scene()
+        source = ('创建立方体 0 [0 0 1] | 物体中点 [0 0 0] '
+                  '| 旋转 [0 45 0]')
+        rc, lines = run_source(source, "origin-pipe-acceptance.art")
+        target = bpy.data.objects.get("Cube")
+        location = tuple(float(c) for c in target.location) if target else ()
+        rotation = tuple(float(c) for c in target.rotation_euler) if target else ()
+        check("精确管道：建模 → 物体中点 → 旋转，结果继续流到下游",
+              rc == 0 and target is not None
+              and all(abs(c) < 1e-5 for c in location)
+              and abs(rotation[1] - math.radians(45)) < 1e-5,
+              f"rc={rc}; logs={lines}; location={location}; rotation={rotation}")
+
+        print("-" * 72)
+        print("▶ 镜像轴属性 .x / .y / .z")
+        reset_scene()
+        source = (
+            '创建立方体.名称: "MirrorX" 1 [1 0 0] | 镜像.x [0 0 0]\n'
+            '创建立方体.名称: "MirrorY" 1 [0 1 0] | 镜像.y [0 0 0]\n'
+            '创建立方体.名称: "MirrorZ" 1 [0 0 1] | 镜像.z [0 0 0]\n')
+        rc, lines = run_source(source, "mirror-axis-attributes.art")
+        axes_ok = True
+        for name, expected in (("MirrorX", [True, False, False]),
+                               ("MirrorY", [False, True, False]),
+                               ("MirrorZ", [False, False, True])):
+            ob = bpy.data.objects.get(name)
+            mod = ob.modifiers[0] if ob and len(ob.modifiers) else None
+            axes_ok = (axes_ok and mod is not None
+                       and list(mod.use_axis) == expected
+                       and mod.mirror_object is not None
+                       and tuple(mod.mirror_object.location) == (0.0, 0.0, 0.0))
+        check("镜像 .x/.y/.z 在 Arturo 管道中分别设置 Blender 轴和世界坐标",
+              rc == 0 and axes_ok, f"rc={rc}; logs={lines}")
+
+        print("-" * 72)
+        print("▶ 网格数据里的负坐标")
+        reset_scene()
+        rc, lines = run_source(
+            '按数据建网格.名称: "NegativeData" '
+            '[[0 0 0][0 -1 0][1 0 0]] [[0 1 2]] [0 0 0]\n',
+            "negative-mesh-data.art")
+        ob = bpy.data.objects.get("NegativeData")
+        actual = ([[float(c) for c in v.co] for v in ob.data.vertices]
+                  if ob is not None else [])
+        check("按数据建网格保留 `[0 -1 0]` 中的负坐标",
+              rc == 0 and actual == [[0.0, 0.0, 0.0], [0.0, -1.0, 0.0],
+                                     [1.0, 0.0, 0.0]],
+              f"rc={rc}; logs={lines}; verts={actual}")
+
+        reset_scene()
+        rc, lines = run_source(
+            '截面放样.名称: "NegativeLoft" '
+            '[[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]] '
+            '[[-0.5 -0.5 2][-0.5 0.5 2][0.5 0.5 2][0.5 -0.5 2]]] [0 0 0]\n',
+            "negative-loft.art")
+        ob = bpy.data.objects.get("NegativeLoft")
+        first = tuple(ob.data.vertices[0].co) if ob is not None else ()
+        check("截面放样也能读回负坐标",
+              rc == 0 and first == (-1.0, -1.0, 0.0),
+              f"rc={rc}; logs={lines}; first={first}")
+
+        reset_scene()
+        rc, lines = run_source(
+            '创建立方体.名称: "ApplyAll" 1 [0 0 0]\n'
+            '倒角.名称: "First" "ApplyAll" 0.02 2\n'
+            '细分曲面.名称: "Second" "ApplyAll" 1\n'
+            '应用修改器.名称: "First" "ApplyAll"\n',
+            "modifier-apply-one.art")
+        ob = bpy.data.objects.get("ApplyAll")
+        remaining = [m.name for m in ob.modifiers] if ob is not None else []
+        check("应用修改器.名称 只塌陷指定项",
+              rc == 0 and remaining == ["Second"],
+              f"rc={rc}; logs={lines}; remaining={remaining}")
+        rc, lines = run_source('应用修改器 "ApplyAll"\n', "modifier-apply-all.art")
+        remaining = [m.name for m in ob.modifiers] if ob is not None else []
+        check("应用修改器不指定名称时塌陷全部",
+              rc == 0 and not remaining,
+              f"rc={rc}; logs={lines}; remaining={remaining}")
 
     print("=" * 72)
     print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")
@@ -167,6 +266,13 @@ def verify(name: str, tag: str = "") -> None:
         check(f"{tag}03 · solidify 厚度改成了 0.09",
               abs(ob.modifiers.get("Solidify").thickness - 0.09) < 1e-6)
         check(f"{tag}03 · 两个材质都在", len(d.materials) == 2, str(len(d.materials)))
+        mirror_sample = d.objects.get("镜像样件")
+        mirror_mod = mirror_sample.modifiers.get("Mirror") if mirror_sample else None
+        helper = mirror_mod.mirror_object if mirror_mod else None
+        check(f"{tag}03 · 镜像 .x 使用指定世界坐标的隐藏参考平面",
+              mirror_mod is not None and list(mirror_mod.use_axis) == [True, False, False]
+              and helper is not None and helper.hide_get()
+              and all(abs(float(helper.location[i])) < 1e-6 for i in range(3)))
         check(f"{tag}03 · 柱子挂了 2 个材质槽", len(ob.data.materials) == 2)
         idx = {p.material_index for p in ob.data.polygons}
         check(f"{tag}03 · 部分面用了第二个材质槽", 1 in idx, str(idx))
@@ -190,8 +296,10 @@ def verify(name: str, tag: str = "") -> None:
         ob = d.objects.get("指示器")
         check(f"{tag}05 · 帧事件驱动了物体位置", ob is not None and ob.location[2] > 1.4,
               str(ob.location if ob else None))
-        check(f"{tag}05 · 帧事件被挂上了 bpy.app.handlers",
-              len(bpy.app.handlers.frame_change_post) == 1)
+        check(f"{tag}05 · 限时监听结束后帧回调已从 bpy.app.handlers 移除",
+              len(bpy.app.handlers.frame_change_post) == 0)
+        check(f"{tag}05 · 限时监听结束后事件总线无残留侦听",
+              not BUS.installed(), str(BUS.installed()))
     elif name.startswith("06"):
         check(f"{tag}06 · 英文词汇包同样能建出 4 根柱子",
               all(d.objects.get(f"Pillar-{i}") is not None for i in range(1, 5)))

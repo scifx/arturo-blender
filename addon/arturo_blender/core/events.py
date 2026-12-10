@@ -3,7 +3,7 @@
 
 Blender 的事件（帧变化、依赖图更新、渲染完成、文件加载/保存…）通过
 ``bpy.app.handlers`` 回调进来，这里统一编号后放进环形缓冲；Arturo 侧用
-``监听``（内部是对 ``GET /events`` 的长轮询）取走并派发给自己注册的块。
+``监听事件``（内部是长轮询）取走并派发给自己注册的块。
 
 好处：事件处理逻辑**留在 Arturo 脚本里**（可读、可审计、可热改），
 Blender 侧只负责"发生了什么"。
@@ -58,23 +58,28 @@ class EventBus:
         self._buf: deque[dict] = deque(maxlen=capacity)
         self._seq = 0
         self._cond = threading.Condition()
-        self._installed: dict[str, Callable] = {}
+        self._installed: dict[str, Callable | None] = {}
         self._timers: dict[str, dict] = {}
         #: 注册进 bpy.app.timers 的那个闭包，留着才注销得掉
         self._timer_tick: Callable | None = None
 
     # ------------------------------------------------------------- 产出
-    def emit(self, name: str, data: dict | None = None) -> int:
+    def emit(self, name: str, data: Any = None) -> int:
         with self._cond:
             self._seq += 1
             ev = {
                 "seq": self._seq,
                 "name": name,
                 "time": round(time.time(), 3),
-                "data": data or {},
+                "data": data,
             }
             self._buf.append(ev)
             self._cond.notify_all()
+            return self._seq
+
+    def sequence(self) -> int:
+        """当前全局游标；新脚本据此跳过旧运行遗留的队列事件。"""
+        with self._cond:
             return self._seq
 
     def poll(self, since: int, timeout: float = 20.0) -> dict:
@@ -95,6 +100,9 @@ class EventBus:
         if name in VIRTUAL_EVENTS:
             if name == "timer":
                 self._start_timer(interval)
+            else:
+                # 「自定义」是一个可触发的通用事件名，也应出现在 installed()。
+                self._installed[name] = None
             return {"event": name, "installed": True, "interval": interval}
 
         attr = HANDLER_MAP.get(name)
@@ -129,11 +137,12 @@ class EventBus:
 
     def unsubscribe(self, name: str) -> dict:
         cb = self._installed.pop(name, None)
+        if name == "timer":
+            self._timers.pop("timer", None)
+            self._stop_timer()
         if cb is None:
             self._timers.pop(name, None)
             return {"event": name, "installed": False}
-        if name == "timer":
-            self._timers.pop("timer", None)
         if cb is not None and bpy is not None:
             attr = HANDLER_MAP.get(name)
             if attr:

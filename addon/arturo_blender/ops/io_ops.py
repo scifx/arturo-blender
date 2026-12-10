@@ -36,6 +36,7 @@ FORMATS = {
 ALIASES = {"obj": "obj", "stl": "stl", "ply": "ply", "fbx": "fbx",
            "glb": "glb", "gltf": "gltf", "usd": "usd", "abc": "abc",
            "alembic": "abc", "gltf2": "glb"}
+FORMAT_IDS = tuple(sorted(FORMATS))
 
 
 def _ext_of(path: str) -> str:
@@ -135,7 +136,10 @@ def _expand(paths, pattern=None) -> list:
     args=(A("paths", "any", "文件路径；一个、一串，或一个文件夹"),),
     opts=(O("pattern", "string", None, '在文件夹里只挑这类，比如 "*.obj"'),
           O("collection", "string", None, "全部放进这个集合，没有就新建"),
-          O("format", "string", None, "强制按这个格式读，默认看后缀")),
+          O("format", "string", None,
+            "强制格式；ID 为 obj/stl/ply/fbx/glb/gltf/usd/usdc/usda/usdz/abc；"
+            "别名 alembic→abc、gltf2→glb",
+            choices=FORMAT_IDS)),
     returns="dict", main_thread=True,
     doc="导入模型文件。给文件夹就把里面的模型全导进来",
     examples=('导入模型 "~/模型/椅子.obj"',
@@ -180,7 +184,10 @@ def io_import(paths, pattern=None, collection=None, format=None):  # noqa: A002
 @op("io.export",
     args=(A("objects", "objects", "要导出的物体；null = 整个场景", nullable=True),
           A("path", "string", "目标文件，或目标文件夹（配合 .分开）")),
-    opts=(O("format", "string", None, "格式，默认看后缀；导到文件夹时必填"),
+    opts=(O("format", "string", None,
+            "强制格式；ID 为 obj/stl/ply/fbx/glb/gltf/usd/usdc/usda/usdz/abc；"
+            "别名 alembic→abc、gltf2→glb",
+            choices=FORMAT_IDS),
           O("separate", "bool", False, "一个物体存一个文件，存进 path 文件夹"),
           O("applyModifiers", "bool", True, "把修改器烘进去再导出"),
           O("scale", "number", None, "整体缩放")),

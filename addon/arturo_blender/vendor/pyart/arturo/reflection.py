@@ -340,6 +340,9 @@ def metadata_for(name: str, requested: str, value: V.Value) -> V.Dictionary:
         info["description"] = V.String(str(description))
     if module:
         info["module"] = V.String(module)
+    event_dictionary = user.get("event_dictionary")
+    if isinstance(event_dictionary, V.Dictionary):
+        info["event_dictionary"] = event_dictionary
 
     arg_map = _signature_args(value, name)
     info["args"] = V.Dictionary({key: _types(types) for key, types in arg_map.items()})
@@ -428,6 +431,13 @@ def format_info(metadata: V.Dictionary) -> str:
     if "description" in data:
         for line in _short_data(V.to_string(data["description"]), 50):
             out += _line("", line)
+        out += "|" + "-" * 80 + "\n"
+
+    event_dictionary = data.get("event_dictionary")
+    if isinstance(event_dictionary, V.Dictionary) and event_dictionary.data:
+        out += _line("事件字典", "规范名 -> 本地名")
+        for event_name, localized_name in event_dictionary.data.items():
+            out += _line("", f'{event_name}: "{V.to_string(localized_name)}"')
         out += "|" + "-" * 80 + "\n"
 
     if isinstance(data.get("args"), V.Dictionary):

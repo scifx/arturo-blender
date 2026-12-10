@@ -58,6 +58,7 @@ run "词表体检"                     python3 tools/check_vocab.py
 run "属性语义一致性"               bash tests/arturo/run_attr_parity.sh
 run "ensure 断言可靠性"          bash tests/arturo/ensure_parity.sh
 run "词表与文档一致性"           python3 tests/check_dup_keys.py
+run "签名与属性说明审计"         python3 tests/check_vocab_docs.py
 run "文档例子体检"               python3 tests/check_examples.py
 
 for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
@@ -68,6 +69,7 @@ for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
         | grep -oP '(?<=V=)[0-9.]+.*' | head -1)
   echo "──── 真机 Blender ${VER:-?} ────"
   run "  示例端到端"    "$BIN" -b --factory-startup --python tests/run_blender.py
+  run "  词汇示例执行"  "$BIN" -b --factory-startup --python tests/run_vocab_examples.py
   run "  逐操作覆盖"    "$BIN" -b --factory-startup --python tests/run_blender_ops.py
   run "  网格数据保全"  "$BIN" -b --factory-startup --python tests/run_blender_mesh_data.py
   run "  运行时行为"    "$BIN" -b --factory-startup --python tests/run_embedded.py

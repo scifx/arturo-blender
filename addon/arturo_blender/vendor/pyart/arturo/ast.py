@@ -636,6 +636,19 @@ class AstBuilder:
 
         while self.i < self.n:
             item = block.data[self.i]
+            # A suffix attribute may follow a piped call after its last
+            # positional argument (for example `items | toLevel.edges`).
+            # Keep the pipe target live across a chain of attributes, but once
+            # the call is saturated and the next token starts another
+            # expression, rewind to its parent instead of nesting the rest of
+            # the block as extra call arguments.
+            if (self.pipe_parent is not None
+                    and current is self.pipe_parent
+                    and self.pipe_parent.arity >= 0
+                    and self.pipe_parent.params >= self.pipe_parent.arity
+                    and not isinstance(item, (V.Attribute, V.AttributeLabel))):
+                current = self._rewind(self.pipe_parent)
+                self.pipe_parent = None
             if item is None:
                 self.i += 1
                 continue

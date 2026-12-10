@@ -41,15 +41,14 @@
     "rings": "rings",
     "cuts": "how many cuts (1-4)",
     "index": "index",
-    "indices": "index list",
-    "position": "coordinates [x y z]",
+    "indices": "one index or a list of indices",
+    "position": "target coordinates or displacement [x y z]",
     "min": "one corner of the box [x y z]",
     "max": "the opposite corner [x y z]",
     "direction": "which way it points, e.g. [0 0 1] is up",
     "tolerance": "angle tolerance in degrees",
     "thickness": "thickness",
     "distance": "merge distance",
-    "kind": "verts / edges / faces",
     "all": "the whole mesh, not just the selection",
     "keepVerts": "keep loose vertices",
     "keepSelection": "keep the new geometry selected",
@@ -114,7 +113,65 @@
     "write": "write to disk",
     "options": "options",
     "sections": "ordered rings of [x y z] points",
-    "caps": "cap both ends (default true)"
+    "caps": "cap both ends (default true)",
+    "absolute": "Interpret coordinates as an absolute target position, overriding the default increment.",
+    "add": "Add to the current selection.",
+    "apply": "Apply the Boolean result immediately; do not leave a modifier.",
+    "applyModifiers": "Apply modifiers before exporting.",
+    "bounce": "Restitution (bounciness) coefficient.",
+    "breaking": "Impulse threshold for breaking; omitted means it does not break.",
+    "cancel": "Clear the selection at the requested mesh level.",
+    "cell": "Unsubdivision cell size; when set, it overrides the level count.",
+    "clear": "Clear custom normals and restore automatic normals.",
+    "cursor": "Move the origin to the 3D cursor.",
+    "difference": "Boolean difference mode (the default).",
+    "disableCollisions": "Disable collisions between the connected rigid bodies.",
+    "elements": "Use connected mesh islands as the selection level.",
+    "enabled": "Enable or disable rigid-body simulation; disabled bodies stay in place.",
+    "exact": "Use the exact Boolean solver (the default).",
+    "face": "Affect only the currently selected faces.",
+    "fast": "Use the fast Boolean solver.",
+    "flat": "Use flat shading for the target faces or objects.",
+    "friction": "Friction coefficient.",
+    "geometry": "Move the origin to the geometry centre (the default mode).",
+    "hide": "Hide the cutter from the viewport and renders.",
+    "increment": "Interpret the value as an increment from the current transform.",
+    "influence": "Constraint influence, from 0 to 1.",
+    "intersect": "Boolean intersection mode.",
+    "iterations": "Number of solver iterations per step.",
+    "kinematic": "Drive the rigid body by animation instead of gravity.",
+    "local": "Interpret vectors in the object's local coordinate system.",
+    "margin": "Rigid-body collision margin.",
+    "mass": "Rigid-body mass; for origin placement this selects the centre of mass.",
+    "new": "Create the collection if it does not exist.",
+    "normal": "Cutting-plane normal; defaults to [0 0 1] (a horizontal plane).",
+    "normals": "Include both vertex and face normals in the mesh data.",
+    "passive": "Make the rigid body passive: it is not driven by forces but blocks other bodies.",
+    "pattern": "Glob pattern used to filter files when importing a folder.",
+    "recursive": "Include objects from child collections.",
+    "remove": "Remove the objects from the current selection.",
+    "render": "Exclude the objects from rendering.",
+    "replace": "Replace the current selection (the default selection mode).",
+    "select": "Prevent the objects from being selected.",
+    "selectedOnly": "Smooth only the currently selected vertices.",
+    "separate": "Export each object as its own file inside the target folder.",
+    "shape": "Rigid-body collision shape. Accepted aliases include convex/convexhull, mesh, box, sphere, capsule, cylinder, cone, and compound; the Blender enum identifiers are listed below.",
+    "sourceEdges": "Use the current edge selection as the conversion source.",
+    "sourceFaces": "Use the current face selection as the conversion source.",
+    "sourceVerts": "Use the current vertex selection as the conversion source.",
+    "speed": "Rigid-body simulation time scale.",
+    "substeps": "Physics substeps per frame.",
+    "targetEdges": "Convert the selection to edges.",
+    "targetElement": "Convert the selection to connected mesh elements (islands).",
+    "targetFaces": "Convert the selection to faces.",
+    "targetObject": "Filter the result to objects.",
+    "targetVerts": "Convert the selection to vertices.",
+    "union": "Boolean union mode.",
+    "viewport": "Hide the objects in the viewport.",
+    "volume": "Move the origin to the centre of volume.",
+    "weld": "When joining, merge vertices within this distance.",
+    "whole": "Require the whole connected element to be selected (otherwise any overlap counts).",
+    "z": "Enable mirroring on the Z axis."
   },
   "ops": {
     "sys.ping": {
@@ -157,7 +214,7 @@
     },
     "object.selected": {
       "word": "selectedObjects",
-      "doc": "Objects currently selected in the view"
+      "doc": "Read an object's information or current scene selection; can query mesh component selections"
     },
     "object.find": {
       "word": "findObjects",
@@ -225,11 +282,25 @@
       "word": "selectLinked",
       "doc": "Grow selection to connected islands"
     },
+    "mesh.selectRing": {
+      "word": "selectEdgeRing",
+      "doc": "Use Blender's native edgering_select operator to expand parallel edges side-by-side across the face row; accepts one or multiple indices; a single point/face uses its lowest-index incident edge to set direction",
+      "example": [
+        "selectEdgeRing.verts \"body\" 8\nselectEdgeRing.edges \"body\" 6\nselectEdgeRing.faces \"body\" 5"
+      ]
+    },
+    "mesh.selectLoop": {
+      "word": "selectLoop",
+      "doc": "Use Blender's native loop_select operator to follow the edge-flow direction; accepts one or multiple indices; a single point/face uses its lowest-index incident edge to set direction",
+      "example": [
+        "selectLoop.verts \"body\" 8\nselectLoop.edges \"body\" 6\nselectLoop.faces \"body\" 5"
+      ]
+    },
     "mesh.loopCut": {
       "word": "loopCut",
       "doc": "Insert an edge loop through the selected quad edge ring",
       "example": [
-        "selectIndices.kind:\"edges\" body [12] | loopCut body"
+        "selectByIndex.edges body [12] | loopCut body"
       ]
     },
     "mesh.bisect": {
@@ -257,43 +328,29 @@
     },
     "mesh.toLevel": {
       "word": "toLevel",
-      "doc": "Convert selection between vert/edge/face/element/object",
+      "doc": "Convert between verts, edges, faces, connected islands, and objects; exactly one target switch is required",
       "example": [
-        "selectIndices.kind:\"verts\" panel [0] | toLevel \"edges\""
+        "selectByIndex.verts panel [0] | toLevel.targetEdges"
       ]
     },
     "modifier.boolean": {
       "word": "boolean",
-      "doc": "Boolean op without the settings dictionary"
-    },
-    "object.get": {
-      "word": "objectInfo",
-      "doc": "Read an object: location, materials, modifiers"
-    },
-    "object.delete": {
-      "word": "deleteObject",
-      "doc": "Delete an object"
+      "doc": "Boolean operation and solver use mutually exclusive switches",
+      "example": [
+        "boolean.intersect.fast wall cutter"
+      ]
     },
     "object.rename": {
       "word": "renameObject",
       "doc": "Rename an object"
     },
-    "object.moveTo": {
-      "word": "moveTo",
-      "doc": "Put the object at a coordinate",
-      "example": [
-        "moveTo pillar [0 0 2]"
-      ]
-    },
-    "object.move": {
-      "word": "moveBy",
-      "doc": "Move the object relative to where it is"
-    },
     "object.origin": {
       "word": "origin",
-      "doc": "Set object origin / pivot",
+      "doc": "Set the pivot in world coordinates; pass null to use a mode switch (geometry center by default)",
       "example": [
-        "origin cup"
+        "origin cup [0 0 0]",
+        "origin.mass cup null",
+        "createCube 0 [0 0 1] | origin [0 0 0] | rotateTarget [0 45 0]"
       ]
     },
     "io.import": {
@@ -317,17 +374,6 @@
         "modelFormats"
       ]
     },
-    "object.rotate": {
-      "word": "rotateObject",
-      "doc": "Rotate the object (degrees)",
-      "example": [
-        "rotateObject pillar [0 0 30]"
-      ]
-    },
-    "object.scale": {
-      "word": "resize",
-      "doc": "Scale the object"
-    },
     "object.duplicate": {
       "word": "duplicate",
       "doc": "Copy an object to a new place",
@@ -345,7 +391,12 @@
     },
     "object.select": {
       "word": "selectObject",
-      "doc": "Select the object in the viewport"
+      "doc": "Select objects in the viewport",
+      "example": [
+        "selectObject cube",
+        "selectObject.add ball",
+        "selectObject.remove cube"
+      ]
     },
     "collection.create": {
       "word": "createCollection",
@@ -402,9 +453,19 @@
       "word": "createTorus",
       "doc": "Create a torus"
     },
+    "mesh.text": {
+      "word": "createText",
+      "doc": "Create a Blender text object without converting it to a curve",
+      "example": [
+        "createText \"Hello, Blender\" 1 [0 0 0]"
+      ]
+    },
     "mesh.fromData": {
       "word": "meshFromData",
-      "doc": "Build a mesh straight from vertex and face data"
+      "doc": "Build a mesh straight from vertex and face data",
+      "example": [
+        "meshFromData [[0 0 0][0 -1 0][1 0 0]] [[0 1 2]] [0 0 0]"
+      ]
     },
     "mesh.loft": {
       "word": "loftMesh",
@@ -421,16 +482,15 @@
       "word": "meshStats",
       "doc": "Counts, bounding box, total area"
     },
-    "mesh.smooth": {
-      "word": "smooth",
-      "doc": "Switch to smooth shading",
+    "mesh.shade": {
+      "word": "shade",
+      "doc": "Set smooth or flat shading on objects or selected faces",
       "example": [
-        "createSphere 1 [0 0 0] | smooth"
+        "shade panel",
+        "shade.smooth panel",
+        "shade.flat panel",
+        "selectFacing panel [0 0 1] | shade.face"
       ]
-    },
-    "mesh.flat": {
-      "word": "flat",
-      "doc": "Switch to flat shading"
     },
     "mesh.recalcNormals": {
       "word": "recalcNormals",
@@ -438,18 +498,20 @@
     },
     "mesh.selectAll": {
       "word": "selectAll",
-      "doc": "Select everything",
+      "doc": "Select objects by default; specify a mesh level for components; .cancel clears the selected level",
       "example": [
-        "selectAll panel"
+        "selectAll panel",
+        "selectAll.faces panel",
+        "selectAll.cancel.faces panel"
       ]
-    },
-    "mesh.selectNone": {
-      "word": "selectNone",
-      "doc": "Clear the selection"
     },
     "mesh.selectInvert": {
       "word": "selectInvert",
-      "doc": "Invert the selection"
+      "doc": "Invert object selection by default; specify a mesh level to invert that selection",
+      "example": [
+        "selectInvert panel",
+        "selectInvert.faces panel"
+      ]
     },
     "mesh.selectFacing": {
       "word": "selectFacing",
@@ -471,32 +533,51 @@
     },
     "mesh.selectIndices": {
       "word": "selectByIndex",
-      "doc": "Select by index, e.g. [0 3 7]"
+      "doc": "Select by index; defaults to faces",
+      "example": [
+        "selectByIndex panel [0 3 7]",
+        "selectByIndex.edges panel [0 3 7]"
+      ]
     },
     "mesh.selected": {
       "word": "selection",
-      "doc": "What is selected right now"
+      "doc": "Read the mesh selection; omitted type follows the last mesh selection",
+      "example": [
+        "selection panel",
+        "selection.verts panel"
+      ]
     },
     "mesh.move": {
-      "word": "moveSelection",
-      "doc": "Move the selected geometry",
+      "word": "moveTarget",
+      "doc": "Move objects or selected components by level; coordinates are displacement increments by default, while .absolute explicitly sets the target position; .local uses object-local coordinates",
       "example": [
-        "moveSelection panel [0 0 0.6]"
+        "selectByIndex.verts panel [0 1] | moveTarget.verts [0 0 0.1]",
+        "selectByIndex.verts panel [0 1] | moveTarget.verts.absolute [[0 0 1] [1 0 1]]"
       ]
     },
     "mesh.scale": {
-      "word": "scaleSelection",
-      "doc": "Scale the selected geometry"
+      "word": "scaleTarget",
+      "doc": "Scale objects by default or selected mesh components by level; .increment multiplies current object scale and .local uses object-local axes",
+      "example": [
+        "selectAll.faces panel | scaleTarget.faces [1.1 1.1 1.0]",
+        "scaleTarget.increment pillar [1.1 1.1 1.1]"
+      ]
     },
     "mesh.rotate": {
-      "word": "rotateSelection",
-      "doc": "Rotate the selected geometry"
+      "word": "rotateTarget",
+      "doc": "Rotate objects by default or selected mesh components by level using Euler angles in degrees; .increment applies to current object rotation and .local uses object-local coordinates",
+      "example": [
+        "rotateTarget.increment.local pillar [0 0 15]",
+        "selectByIndex.faces panel [0] | rotateTarget.faces [0 0 30]"
+      ]
     },
     "mesh.extrude": {
       "word": "extrude",
-      "doc": "Pull the selected faces out",
+      "doc": "Extrude selected vertices, edges, or faces; faces are the default",
       "example": [
-        "extrude panel 0.8"
+        "extrude panel 0.8",
+        "extrude.verts panel 0.5",
+        "extrude.edges.direction:[0 0 1] panel 0.5"
       ]
     },
     "mesh.inset": {
@@ -514,8 +595,14 @@
       ]
     },
     "mesh.delete": {
-      "word": "deleteSelection",
-      "doc": "Delete the selected faces or vertices"
+      "word": "deleteTarget",
+      "doc": "Delete objects by default or selected mesh components by level",
+      "example": [
+        "deleteTarget panel",
+        "selectByIndex.verts panel [0] | deleteTarget.verts",
+        "selectByIndex.faces panel [0] | deleteTarget.faces",
+        "selectAll.elements shards | deleteTarget.elements"
+      ]
     },
     "mesh.merge": {
       "word": "mergeVerts",
@@ -532,27 +619,6 @@
     "mesh.addFace": {
       "word": "addFace",
       "doc": "Make a face out of some vertices"
-    },
-    "mesh.setVertex": {
-      "word": "setVertex",
-      "doc": "Move vertices, one or many",
-      "example": [
-        "setVertex panel 0 [0 0 0.25]"
-      ]
-    },
-    "mesh.setEdge": {
-      "word": "setEdge",
-      "doc": "Move edges by their midpoint",
-      "example": [
-        "setEdge panel 3 [0 0 1]"
-      ]
-    },
-    "mesh.setFace": {
-      "word": "setFace",
-      "doc": "Move faces by their center",
-      "example": [
-        "setFace panel 0 [0 0 1]"
-      ]
     },
     "mesh.edge": {
       "word": "edge",
@@ -599,7 +665,7 @@
     },
     "modifier.bevel": {
       "word": "bevel",
-      "doc": "Round off the hard edges",
+      "doc": "Bevel the whole object, or use .verts, .edges, or .faces for the current selection; width and segments accept scalars or per-component arrays, with faces expanded to their boundary edges",
       "example": [
         "bevel pillar 0.02 3"
       ]
@@ -613,9 +679,11 @@
     },
     "modifier.mirror": {
       "word": "mirrorOn",
-      "doc": "Mirror across an axis",
+      "doc": "Mirror across a plane at the given world coordinate (using a hidden Empty helper); select axes with .x / .y / .z (combinable; X by default)",
       "example": [
-        "mirrorOn leftHand \"x\""
+        "createCube 1 [1 0 0] | mirrorOn.x [0 0 0]",
+        "createCube 1 [0 1 0] | mirrorOn.y [0 0 0]",
+        "createCube 1 [0 0 1] | mirrorOn.z [0 0 0]"
       ]
     },
     "modifier.set": {
@@ -632,7 +700,11 @@
     },
     "modifier.apply": {
       "word": "applyModifier",
-      "doc": "Bake a modifier into the mesh"
+      "doc": "Bake all modifiers into the mesh by default",
+      "example": [
+        "applyModifier pillar",
+        "applyModifier.name: \"Bevel\" pillar"
+      ]
     },
     "modifier.move": {
       "word": "moveModifier",
@@ -701,6 +773,13 @@
     "anim.key": {
       "word": "keyProperty",
       "doc": "Key any Blender property (advanced)"
+    },
+    "anim.keyVisibility": {
+      "word": "keyVisibility",
+      "doc": "Key object visibility at a specified frame; arguments are frame, object list, and visible state; defaults to viewport, with .viewport / .render selecting channels",
+      "example": [
+        "keyVisibility.viewport 12 lamp true"
+      ]
     },
     "anim.keys": {
       "word": "listKeys",

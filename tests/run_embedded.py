@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,9 +30,9 @@ import bpy  # type: ignore # noqa: E402
 
 REAL = not hasattr(bpy, "reset")
 
-from arturo_blender.core import embedded  # noqa: E402
+from arturo_blender.core import embedded, vocab  # noqa: E402
 from arturo_blender.core.dispatch import DISPATCHER  # noqa: E402
-from arturo_blender.core.events import BUS  # noqa: E402
+from arturo_blender.core.events import BUS, HANDLER_MAP, VIRTUAL_EVENTS  # noqa: E402
 from arturo_blender.core.service import SERVICE  # noqa: E402
 from arturo_blender.ops import _bl  # noqa: E402
 from arturo_blender.ops import *  # noqa: F401,F403,E402
@@ -84,10 +85,14 @@ def main() -> int:
     # 和真实渲染。替身 bpy 不能模拟它们，离线时跳过，真机 Blender 照跑。
     # 注意这个 runner 会**自动扫 examples 目录**，新加的示例需要按需加入名单。
     needs_physics = ("09-", "10-", "11-", "12-", "16-")
+    needs_bmesh = ("13-",)
     needs_bmesh_and_render = ("17-",)
     for fname in sorted(f for f in os.listdir(ex_dir) if f.endswith(".art")):
         if not REAL and fname.startswith(needs_physics):
             print(f"  · 跳过 {fname}（替身 bpy 不算物理）")
+            continue
+        if not REAL and fname.startswith(needs_bmesh):
+            print(f"  · 跳过 {fname}（替身 bpy 不含 BMesh）")
             continue
         if not REAL and fname.startswith(needs_bmesh_and_render):
             print(f"  · 跳过 {fname}（替身 bpy 不含 BMesh / 真实渲染）")
@@ -152,6 +157,138 @@ def main() -> int:
             check("05 · 帧事件真的派发了（指示器被抬起来）",
                   ob is not None and ob.location[2] > 1.4,
                   str(tuple(ob.location) if ob else None))
+            joined = "\n".join(run.lines)
+            pack_events = vocab.load("zh-Hans").get("events") or {}
+            actual_events = set(HANDLER_MAP) | set(VIRTUAL_EVENTS)
+            event_map_ok = (set(pack_events) == actual_events
+                            and all(f'{key}: "{value}"' in joined
+                                    for key, value in pack_events.items()))
+            check("05 · info '注册事件 显示完整且与可监听事件一致的字典",
+                  event_map_ok,
+                  f"keys={sorted(pack_events)} output_has_all={event_map_ok}")
+            check("05 · 超时后同一自定义事件能重新注册并再次派发",
+                  "[重新注册收到事件]" in joined)
+            check("05 · 结束后事件总线和 Blender handler 都已清空",
+                  not BUS.installed() and len(bpy.app.handlers.frame_change_post) == 0,
+                  f"BUS={BUS.installed()} handlers={len(bpy.app.handlers.frame_change_post)}")
+
+    # --------------------------------------------------- 事件超时清理回归
+    print("\n[事件侦听超时与重新注册]")
+    reset_scene()
+    first = SERVICE.run_source(
+        '注册事件 "帧变化" $[事件][print "首轮"]\n'
+        '注册事件 "定时" .间隔:0.05 $[事件][print "定时"]\n'
+        'print "开始限时监听"\n'
+        '监听事件 0.05\n', name="event-timeout-first.art")
+    pump_until(lambda: BUS._timer_tick is not None, 5)
+    first_timer = BUS._timer_tick
+    pump_until(lambda r=first: not r.running, 10)
+    first_code = first.wait(10)
+    first_timer_removed = (first_timer is not None
+                           and not bpy.app.timers.is_registered(first_timer))
+    check("帧与定时侦听超时后从总线、handlers 和 timers 移除",
+          first_code == 0 and not BUS.installed()
+          and len(bpy.app.handlers.frame_change_post) == 0
+          and BUS._timer_tick is None and first_timer_removed,
+          f"code={first_code} BUS={BUS.installed()} "
+          f"handlers={len(bpy.app.handlers.frame_change_post)} "
+          f"timer_removed={first_timer_removed}")
+
+    second = SERVICE.run_source(
+        '注册事件 "帧变化" $[事件][print "重新注册收到帧事件"]\n'
+        '注册事件 "定时" .间隔:0.05 $[事件][print "定时"]\n'
+        '注册事件 "自定义" $[事件][print "通用自定义事件收到"]\n'
+        '触发事件 "自定义" #[kind: "generic"]\n'
+        '跳到帧 2\n'
+        '监听事件 0.05\n', name="event-timeout-second.art")
+    pump_until(lambda: BUS._timer_tick is not None, 5)
+    second_timer = BUS._timer_tick
+    pump_until(lambda r=second: not r.running, 10)
+    second_code = second.wait(10)
+    second_timer_removed = (second_timer is not None
+                            and not bpy.app.timers.is_registered(second_timer))
+    check("超时清理后可重新注册并收到事件回调",
+          second_code == 0 and "重新注册收到帧事件" in second.lines,
+          f"code={second_code} lines={second.lines[-5:]}")
+    check("第二次限时监听也会清理自己的 handler 与 timer",
+          not BUS.installed() and len(bpy.app.handlers.frame_change_post) == 0
+          and BUS._timer_tick is None and second_timer_removed,
+          f"BUS={BUS.installed()} handlers={len(bpy.app.handlers.frame_change_post)} "
+          f"timer_removed={second_timer_removed}")
+
+    # ------------------------------------------ 脚本自然结束与停止时清理
+    print("\n[脚本收尾与停止清理事件]")
+    reset_scene()
+    subscribed = {}
+    subscribe = BUS.subscribe
+
+    def record_subscribe(name, interval=1.0):
+        result = subscribe(name, interval)
+        if name == "frame":
+            callback = BUS._installed.get(name)
+            subscribed[name] = (callback, callback in bpy.app.handlers.frame_change_post)
+        elif name == "timer":
+            callback = BUS._timer_tick
+            subscribed[name] = (callback, callback is not None
+                                and bpy.app.timers.is_registered(callback))
+        return result
+
+    BUS.subscribe = record_subscribe
+    try:
+        natural = SERVICE.run_source(
+            '注册事件 "帧变化" $[事件][print "不应派发"]\n'
+            '注册事件 "定时" .间隔:30 $[事件][print "不应派发"]\n'
+            'print "自然结束"\n', name="event-natural-end.art")
+        pump_until(lambda r=natural: not r.running, 10)
+        natural_code = natural.wait(5)
+    finally:
+        BUS.subscribe = subscribe
+    frame_record = subscribed.get("frame", (None, False))
+    timer_record = subscribed.get("timer", (None, False))
+    natural_cleanup = (
+        frame_record[0] is not None and frame_record[1]
+        and frame_record[0] not in bpy.app.handlers.frame_change_post
+        and timer_record[0] is not None and timer_record[1]
+        and not bpy.app.timers.is_registered(timer_record[0])
+        and not BUS.installed() and BUS._timer_tick is None
+    )
+    check("脚本自然结束（未进入监听）也清理 handler 与 timer",
+          natural_code == 0 and natural_cleanup,
+          f"code={natural_code} subscribed={subscribed} "
+          f"BUS={BUS.installed()} timer={BUS._timer_tick}")
+
+    reset_scene()
+    listen_started = threading.Event()
+    poll = BUS.poll
+
+    def mark_listen_started(since, timeout=20.0):
+        listen_started.set()
+        return poll(since, timeout)
+
+    BUS.poll = mark_listen_started
+    try:
+        stopped = SERVICE.run_source(
+            '注册事件 "帧变化" $[事件][print "不应派发"]\n'
+            '注册事件 "定时" .间隔:30 $[事件][print "不应派发"]\n'
+            '监听事件 60\n', name="event-stop-listening.art")
+        pump_until(lambda: listen_started.is_set(), 5)
+    finally:
+        BUS.poll = poll
+    stop_frame = BUS._installed.get("frame")
+    stop_timer = BUS._timer_tick
+    stopped.stop()
+    stop_code = stopped.wait(5)
+    stopped_cleanup = (
+        stop_frame is not None
+        and stop_frame not in bpy.app.handlers.frame_change_post
+        and stop_timer is not None
+        and not bpy.app.timers.is_registered(stop_timer)
+        and not BUS.installed() and BUS._timer_tick is None
+    )
+    check("停止正在监听的脚本时清理 handler 与 timer",
+          listen_started.is_set() and stop_code == 130 and stopped_cleanup,
+          f"entered={listen_started.is_set()} code={stop_code} "
+          f"BUS={BUS.installed()} timer={BUS._timer_tick}")
 
     # ------------------------------------------------- 2. 界面不被独占
     print("\n[不卡界面]")
@@ -223,7 +360,7 @@ def main() -> int:
     # 一旦主线程把活儿接走就不该再计时 —— 否则渲染会在干净环境里被误杀
     # （曾经真的被误杀过，而且只在第一次跑的时候，极难查）。
     print("\n[慢操作不该被超时掐掉]")
-    import threading, time as _t  # noqa: PLC0415
+    import time as _t  # noqa: PLC0415
 
     out = {}
 

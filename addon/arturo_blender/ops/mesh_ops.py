@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from ..core import meshkernel as mk
-from ..core.registry import A, O, OpError, op
+from ..core.registry import A, O, OpError, fuse_signs, op
 from . import _bl
 
 # 位置是"必须说清楚"的东西，所以它是位置参数，不在这里。
@@ -119,16 +119,51 @@ def mesh_torus(major, minor, location, segments=32, rings=12, **kw):
     return _build("Torus", *mk.torus(major, minor, segments, rings), kw, location)
 
 
+@op("mesh.text",
+    args=(A("text", "string", "要写入文本物体的内容"),
+          A("size", "number", "文字尺寸"),
+          A("location", "vec3", "放在哪 [x y z]")),
+    opts=(), returns="dict", doc="创建 Blender 文本物体，不转换为曲线",
+    examples=('创建文本 "Hello, Blender" 1 [0 0 0]',))
+def mesh_text(text, size, location):
+    size = float(size)
+    if not math.isfinite(size) or size <= 0:
+        raise OpError("bad_type", op="mesh.text", param="size",
+                      expect="大于 0 的有限数字", got=str(size))
+
+    b = _bl.bpy()
+    curve = b.data.curves.new(name="Text", type="FONT")
+    ob = None
+    try:
+        curve.body = str(text)
+        curve.size = size
+        ob = b.data.objects.new("Text", curve)
+        ob.location = tuple(location)
+        _bl.target_collection().objects.link(ob)
+    except Exception:
+        if ob is not None:
+            b.data.objects.remove(ob, do_unlink=True)
+        if getattr(curve, "users", 0) == 0:
+            b.data.curves.remove(curve)
+        raise
+
+    result = _bl.obj_info(ob, with_mesh=False)
+    result.update({"text": curve.body, "size": round(float(curve.size), 6)})
+    return result
+
+
 @op("mesh.fromData", args=(A("verts", "block", "顶点坐标表 [[x y z] ...]"),
                            A("faces", "block", "面索引表 [[0 1 2 3] ...]", nullable=True),
                            A("location", "vec3", "放在哪 [x y z]")),
     opts=_COMMON + (O("edges", "block", None, "边索引表 [[0 1] ...]"),),
     returns="dict", doc="用点和面的原始数据直接建网格",
-    examples=('按数据建网格 [[0 0 0][1 0 0][1 1 0]] [[0 1 2]] [0 0 0]',))
+    examples=('按数据建网格 [[0 0 0][0 -1 0][1 0 0]] [[0 1 2]] [0 0 0]',))
 def mesh_from_data(verts, faces=None, location=None, edges=None, **kw):
-    vs = [[float(c) for c in v] for v in verts]
-    fs = [tuple(int(i) for i in f) for f in (faces or [])]
-    es = [tuple(int(i) for i in e) for e in (edges or [])]
+    # Arturo 会把负号当成独立运算符；原始网格数据块里的 `[0 -1 0]`
+    # 会成为 `[0, "-", 1, 0]`，在这里把它粘回一个负数。
+    vs = [[float(c) for c in fuse_signs(v)] for v in verts]
+    fs = [tuple(int(i) for i in fuse_signs(f)) for f in (faces or [])]
+    es = [tuple(int(i) for i in fuse_signs(e)) for e in (edges or [])]
     for f in fs:
         for i in f:
             _bl.clamp_index(i, len(vs))
@@ -136,7 +171,7 @@ def mesh_from_data(verts, faces=None, location=None, edges=None, **kw):
 
 
 @op("mesh.loft",
-    args=(A("sections", "block", "截面环数组；每环由相同数量的三维点组成"),
+    args=(A("sections", "block", "至少两圈截面；每圈至少三点、点数相同，且为有限三维坐标"),
           A("location", "vec3", "放在哪 [x y z]")),
     opts=_COMMON + (O("caps", "bool", True, "封住首尾截面"),),
     returns="dict", doc="连接一串有序截面环，放样成封闭或开口网格",
@@ -153,6 +188,7 @@ def mesh_loft(sections, location, caps=True, **kw):
                 raise TypeError("截面必须是点数组")
             points = []
             for point in ring:
+                point = fuse_signs(point)
                 if not isinstance(point, (list, tuple)) or len(point) != 3:
                     raise TypeError("每个点必须是三维坐标 [x y z]")
                 xyz = tuple(float(c) for c in point)
@@ -206,7 +242,7 @@ def mesh_data(object, normals=False):  # noqa: A002
 
 
 @op("mesh.stats", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict", doc="网格统计：点线面数量、包围盒、总面积")
+    returns="dict", doc="网格统计：点 / 边 / 面数量、包围盒、总面积")
 def mesh_stats(object):  # noqa: A002
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
@@ -226,17 +262,42 @@ def _shade(object, smooth):  # noqa: A002
     return _bl.obj_info(ob)
 
 
-@op("mesh.smooth", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict", doc="改成平滑着色（返回物体本身，可以接着用 | 往下写）",
-    examples=("创建球体 1 [0 0 0] | 平滑",))
 def mesh_smooth(object):  # noqa: A002
+    """旧的平滑着色辅助；用户入口统一为「着色.平滑」。"""
     return _shade(object, True)
 
 
-@op("mesh.flat", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict", doc="改成平直着色")
 def mesh_flat(object):  # noqa: A002
+    """旧的平直着色辅助；用户入口统一为「着色.平直」。"""
     return _shade(object, False)
+
+
+@op("mesh.shade", args=(A("objects", "objects", "物体或物体集"),),
+    opts=(O("smooth", "bool", False, "将目标面设为平滑着色"),
+          O("flat", "bool", False, "将目标面设为平直着色"),
+          O("face", "bool", False, "只修改当前选中的面")),
+    returns="any", doc="无层级属性时修改对象或物体集合并使用平滑着色；.平滑 / .平直选择方式，.面只改当前选中的面",
+    examples=("着色 板", "着色.平滑 板", "着色.平直 板",
+              "选朝向面 板 [0 0 1] | 着色.面"))
+def mesh_shade(objects, smooth=False, flat=False, face=False):
+    if smooth and flat:
+        raise OpError("bad_type", op="mesh.shade", param="shading",
+                      expect="平滑 / 平直只能选一种", got="平滑 + 平直")
+    use_smooth = not flat
+    out = []
+    for ob in _bl.resolve_objects(objects):
+        polygons = list(_bl.mesh_of(ob).polygons)
+        if face:
+            indices = _bl.get_selection(ob, "faces", required=False)
+            if not indices:
+                raise OpError("no_selection", name=ob.name)
+        else:
+            indices = range(len(polygons))
+        for index in indices:
+            i = _bl.clamp_index(int(index), len(polygons))
+            polygons[i].use_smooth = bool(use_smooth)
+        out.append(_bl.obj_info(ob))
+    return _bl.shaped(objects, out)
 
 
 @op("mesh.recalcNormals", args=(A("object", "object", "物体"),),

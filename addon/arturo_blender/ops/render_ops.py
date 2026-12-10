@@ -18,6 +18,18 @@ ENGINES = {
     "workbench": ("BLENDER_WORKBENCH",),
 }
 
+# Blender 5.3 ImageFormatSettings.file_format identifiers. RNA enums vary by
+# Blender version/build, so the active installation remains authoritative.
+IMAGE_FORMATS = (
+    "AVIF", "JPEG", "OPEN_EXR", "PNG", "WEBP", "BMP", "CINEON", "DPX",
+    "IRIS", "JPEG2000", "HDR", "TARGA", "TARGA_RAW", "TIFF",
+    "OPEN_EXR_MULTILAYER", "FFMPEG",
+)
+LIGHT_TYPE_IDS = ("POINT", "SUN", "SPOT", "AREA")
+LIGHT_TYPES = {"点光": "POINT", "日光": "SUN", "太阳": "SUN", "聚光": "SPOT",
+               "面光": "AREA", "区域光": "AREA",
+               "point": "POINT", "sun": "SUN", "spot": "SPOT", "area": "AREA"}
+
 
 def _set_engine(sc, engine: str) -> str:
     key = str(engine).strip().lower()
@@ -34,9 +46,12 @@ def _set_engine(sc, engine: str) -> str:
                          f"{' / '.join(candidates)}（{last}）")
 
 
-@op("render.engine", args=(A("engine", "string", "eevee / cycles / workbench"),
+@op("render.engine", args=(A("engine", "string",
+                                "内置别名：eevee / eevee_next / eevee_legacy / cycles / workbench；"
+                                "也可写当前 Blender 已注册的引擎 ID（可用引擎因安装而异）"),
                            A("samples", "int", "采样数：越大越干净也越慢")),
-    opts=(O("device", "string", None, "CPU / GPU（Cycles 用）"),),
+    opts=(O("device", "string", None, "Cycles 设备：CPU 或 GPU",
+            choices=("CPU", "GPU")),),
     returns="dict", doc="选渲染引擎，并定采样数",
     examples=('渲染引擎 "eevee" 32',))
 def render_engine(engine, samples=None, device=None):
@@ -71,7 +86,9 @@ def render_resolution(width, height=None, percentage=None):
 
 
 @op("render.output", args=(A("path", "string", "输出路径（文件或目录）"),),
-    opts=(O("format", "string", None, "PNG / JPEG / OPEN_EXR / FFMPEG"),
+    opts=(O("format", "string", None,
+            "当前 Blender ImageFormatSettings.file_format 的枚举标识符；版本可能不同",
+            choices=IMAGE_FORMATS),
           O("transparent", "bool", None, "透明背景")),
     returns="dict", doc="设置渲染输出路径与格式")
 def render_output(path, format=None, transparent=None):  # noqa: A002
@@ -138,12 +155,10 @@ def _look_at(eye, target):
         return (rx, 0.0, rz)
 
 
-LIGHT_TYPES = {"点光": "POINT", "日光": "SUN", "太阳": "SUN", "聚光": "SPOT",
-               "面光": "AREA", "区域光": "AREA",
-               "point": "POINT", "sun": "SUN", "spot": "SPOT", "area": "AREA"}
-
-
-@op("render.light", args=(A("type", "string", "点光 / 日光 / 聚光 / 面光（也可写 POINT / SUN / SPOT / AREA）"),
+@op("render.light", args=(A("type", "string",
+                            "灯型 ID：POINT/SUN/SPOT/AREA；中文别名：点光/日光/太阳/聚光/面光/区域光，"
+                            "英文别名：point/sun/spot/area",
+                            choices=LIGHT_TYPE_IDS),
                           A("location", "vec3", "放在哪 [x y z]"),
                           A("energy", "number", "亮度（瓦）")),
     opts=(O("color", "color", None, "灯光颜色"),

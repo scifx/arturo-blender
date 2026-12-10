@@ -178,7 +178,8 @@ DEFAULT_MOD_PROPS = {
     "SUBSURF": {"levels": 1, "render_levels": 2, "use_limit_surface": True},
     "SOLIDIFY": {"thickness": 0.01, "offset": -1.0},
     "ARRAY": {"count": 2, "relative_offset_displace": [1.0, 0.0, 0.0]},
-    "MIRROR": {"use_axis": [True, False, False], "use_clip": False},
+    "MIRROR": {"use_axis": [True, False, False], "use_clip": False,
+               "mirror_object": None},
     # 字段照真机 5.3 抄。替身比真货少字段 = 真机能跑的脚本在这里假红，
     # 替身比真货宽松 = 真机会炸的脚本在这里假绿。两头都得贴着真机。
     "BEVEL": {"width": 0.1, "segments": 1, "limit_method": "ANGLE",
@@ -592,6 +593,11 @@ class _Eevee:
     taa_render_samples = 64
 
 
+class _Cursor:
+    def __init__(self):
+        self.location = [0.0, 0.0, 0.0]
+
+
 class Scene:
     def __init__(self, name="Scene"):
         self.name = name
@@ -599,6 +605,7 @@ class Scene:
         self.frame_start = 1
         self.frame_end = 250
         self.render = _Render()
+        self.cursor = _Cursor()
         self.collection = Collection("Scene Collection")
         self.camera = None
         self.world = None
@@ -674,11 +681,18 @@ class _Context:
         return {}
 
     def temp_override(self, **kw):
+        context = self
+
         class _Ctx:
             def __enter__(self_inner):
+                self_inner.old_active = context.view_layer.objects.active
+                active = kw.get("active_object", kw.get("object"))
+                if active is not None:
+                    context.view_layer.objects.active = active
                 return None
 
             def __exit__(self_inner, *a):
+                context.view_layer.objects.active = self_inner.old_active
                 return False
 
         return _Ctx()
@@ -820,6 +834,13 @@ class _RigidBodyOps:
 class _ObjectOps:
     @staticmethod
     def modifier_apply(modifier=""):
+        ob = context.view_layer.objects.active
+        if ob is None:
+            raise RuntimeError("modifier_apply: 没有活动物体")
+        mod = ob.modifiers.get(modifier)
+        if mod is None:
+            raise RuntimeError(f"modifier_apply: 找不到修改器 {modifier}")
+        ob.modifiers.remove(mod)
         return {"FINISHED"}
 
     @staticmethod

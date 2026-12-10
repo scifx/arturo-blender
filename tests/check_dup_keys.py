@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import collections
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -49,11 +50,10 @@ def doc_names_match_runtime() -> list:
     """词典里印的属性名，必须跟运行时真认的那个一致。
 
     属性名写错在 Arturo 里是**静默失效**：不报错，就是没反应。
-    所以「文档印错名字」比普通文档错误严重得多 —— 照抄的人会一直
-    以为是这个选项不管用。
+    按 op 的文档小节逐项比较；布尔开关没有冒号，且同名参数在不同 op
+    可以有不同译名，不能拿整份文档的全局字符串互相误判。
     """
     import json
-    import sys
 
     sys.path.insert(0, str(ROOT / "addon"))
     sys.path.insert(0, str(ROOT / "tests" / "fakebpy"))
@@ -62,19 +62,34 @@ def doc_names_match_runtime() -> list:
 
     pack = json.loads((ROOT / "addon/arturo_blender/vocab/zh-Hans.json")
                       .read_text(encoding="utf-8"))
-    docs = (ROOT / "docs/词典").glob("*.md")
-    text = "\n".join(p.read_text(encoding="utf-8") for p in docs)
+    sections = {}
+    for path in (ROOT / "docs/词典").glob("*.md"):
+        parts = re.split(r"(?m)^## ", path.read_text(encoding="utf-8"))
+        for part in parts[1:]:
+            match = re.search(r"<sub>.*?id `([^`]+)`</sub>", part, re.S)
+            if match:
+                sections[match.group(1)] = part
+
     bad = []
     for op_id, op in REGISTRY.items():
         word = pack["ops"].get(op_id, {}).get("word")
-        if not word:
+        section = sections.get(op_id)
+        if not word or not section:
             continue
-        for o in op.opts:
-            real = vocab.param_word("zh-Hans", op_id, o.name)
-            glob = (pack.get("paramWords") or {}).get(o.name, o.name)
-            # 只在两者不同的时候才查：这正是 per-op 覆盖被漏掉的地方
-            if real != glob and f".{glob}:" in text and f".{real}:" not in text:
-                bad.append((word, o.name, real, glob))
+        for option in op.opts:
+            real = vocab.param_word("zh-Hans", op_id, option.name)
+            glob = (pack.get("paramWords") or {}).get(option.name, option.name)
+            if real == glob:
+                continue
+            if option.type == "bool":
+                boundary = r"(?![\w\u4e00-\u9fff])"
+                has_wrong = re.search(r"\." + re.escape(glob) + boundary, section)
+                has_right = re.search(r"\." + re.escape(real) + boundary, section)
+            else:
+                has_wrong = f".{glob}:" in section
+                has_right = f".{real}:" in section
+            if has_wrong and not has_right:
+                bad.append((word, option.name, real, glob, option.type))
     return bad
 
 
@@ -92,10 +107,11 @@ def main() -> int:
             tag = "值相同，但仍该删掉多余的" if same else "★ 值不同，前面的被悄悄覆盖了"
             print(f"  ✗ {rel} 的 {name}['{key}'] 写了 {len(hits)} 次：{where}")
             print(f"      {tag}；实际生效的是 {winner!r}")
-    for word, canon, real, wrong in doc_names_match_runtime():
+    for word, canon, real, wrong, opt_type in doc_names_match_runtime():
         bad += 1
-        print(f"  ✗ 词典里「{word}」的 {canon} 印成了 .{wrong}:，"
-              f"运行时真认的是 .{real}:")
+        suffix = "" if opt_type == "bool" else ":"
+        print(f"  ✗ 词典里「{word}」的 {canon} 印成了 .{wrong}{suffix}，"
+              f"运行时真认的是 .{real}{suffix}")
         print("      属性名写错是静默失效，照文档抄的人只会觉得这个选项没用")
     if bad:
         print(f"\n问题 {bad} 处。重复键：字典字面量写重不会报错，只会静默取最后一个；"

@@ -18,7 +18,7 @@
 ### 方案 A · JSON-RPC（0.1 – 0.3.x，**已退役**）
 
 ```
-Blender 进程 ┬ 插件：HTTP 服务 + 主线程调度 + 95 个 op
+Blender 进程 ┬ 插件：HTTP 服务 + 主线程调度 + 当时的 95 个 op
              └ 子进程：官方 arturo 二进制 → bridge.art → HTTP/JSON → 绕回插件
 ```
 
@@ -30,7 +30,7 @@ Blender 进程 ┬ 插件：HTTP 服务 + 主线程调度 + 95 个 op
 ### 方案 B · 嵌入式运行时（0.3.0 起可选，**0.4.0 起唯一**）
 
 ```
-Blender 进程 ── 插件：随包分发的 pyart + 95 个 op 直接注册为原生词
+Blender 进程 ── 插件：随包分发的 pyart + 当时的 95 个 op 直接注册为原生词
                       脚本在工作线程上跑，碰 bpy 时回主线程
 ```
 
@@ -54,7 +54,7 @@ Blender 进程 ── 插件：随包分发的 pyart + 95 个 op 直接注册为
 代码一行不改地留着，附 README 讲清它解决过什么、为什么不再维护。
 真要重新对拍，从归档里捞出来仍然能跑。
 
-> 两条路**共用同一个内核**：`core/registry.py` 的 95 个 op、`ops/*`、
+> 两条路**共用同一个内核**：迁移时 `core/registry.py` 中的 95 个 op、`ops/*`、
 > `core/meshkernel.py`、`vocab/*.json` 都与传输方式无关。方案 B 落地时直接复用了
 > `registry.invoke()` 和 `vocab.localize_fields()`，一行没改 —— 这也是当初分层的意义，
 > 也是方案 A 能被干净摘除的原因。

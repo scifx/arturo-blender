@@ -134,7 +134,7 @@ def check_pack(locale: str, builtins: set[str]) -> None:
         else:
             ok(f"{locale}: 没有覆盖任何 Arturo 内置词")
 
-        # runtime 里的事件词（当 / 取消监听 / 发出事件 / 监听）也是真词，
+        # runtime 里的事件词（注册事件 / 取消侦听 / 触发事件 / 监听事件）也是真词，
         # 一样会盖掉内置词。过去这里只查 ops，这四个从来没被看过。
         rt = pack.get("runtime") or {}
         ev_words = {k: rt.get(k) for k in ("on", "off", "emit", "listen")}

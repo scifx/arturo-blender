@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Sequence
 
-from ..core.meshkernel import derive_edges
+from ..core.meshkernel import derive_edges, mesh_elements
 from ..core.registry import OpError
 
 try:  # pragma: no cover
@@ -41,6 +41,9 @@ def target_collection():
 def resolve_object(ref: Any, required: bool = True):
     """接受物体名字符串，或上一步操作返回的字典（含 name 键）。
 
+    选择查询的结果还带着 ``kind`` / ``indices``；管道把它交给网格操作时，
+    在这里恢复成下游操作使用的选择集，不能只抽出名字而丢掉面 / 边 / 点编号。
+
     **只有一个元素的列表会自动拆开。** 节点流里上游常常吐的是集合
     （`导入模型` `找物体` `选中的`），哪怕里面只有一个东西。下游如果
     是单物体的词，不拆就断在这儿 —— 而用户看到的会是
@@ -48,6 +51,20 @@ def resolve_object(ref: Any, required: bool = True):
 
     真给了多个，就明确说清楚，别偷偷只处理第一个。
     """
+    selection_kind = None
+    selection_indices = None
+    selection_ref = (ref[0] if isinstance(ref, (list, tuple)) and len(ref) == 1
+                     else ref)
+    if isinstance(selection_ref, dict):
+        kind = selection_ref.get("kind")
+        indices = selection_ref.get("indices")
+        if (kind in {"verts", "edges", "faces", "elements"}
+                and isinstance(indices, (list, tuple))
+                and all(isinstance(i, int) and not isinstance(i, bool)
+                        for i in indices)):
+            selection_kind = kind
+            selection_indices = indices
+
     if isinstance(ref, (list, tuple)):
         # 先按身份收敛：`读取顶点` 会吐几百行，但它们说的是同一个物体。
         # 不收敛的话，一条 `读取顶点 … | 挤出 …` 就会被误判成「给了几百个物体」。
@@ -77,6 +94,8 @@ def resolve_object(ref: Any, required: bool = True):
         if not required:
             return None
         raise OpError("no_object", name=str(name))
+    if selection_kind is not None:
+        set_selection(ob.name, selection_kind, selection_indices)
     return ob
 
 
@@ -130,14 +149,14 @@ def fan_out(ref: Any, work) -> Any:
     （`找物体` `导入模型` `选中的`），而下游一堆词历史上只收一个。
     于是
 
-        找物体 "灯*" | 倒角 0.02 2 | 平移 [0 0 0.2]
+        找物体 "灯*" | 倒角 0.02 2 | 移动 [0 0 0.2]
                                      ↑ 这里报 too_many_objects
 
     链在半路断掉，用户得为了挪一下自己 loop 一圈。
 
     `work(ob)` 对单个物体干活、返回一个字典；结果交给 `shaped()`
-    还原形状：**给一个还一个字典，给一批还一批**。所以老脚本
-    `平移 柱子 [0 0 1] | ...\位置` 一个字都不用改。
+    还原形状：**给一个还一个字典，给一批还一批**。因此 `移动 柱子 [0 0 1]`
+    与物体数组管道使用同一入口，结果形状也会保留。
     """
     obs = resolve_objects(ref)
     return shaped(ref, [work(ob) for ob in obs])
@@ -215,7 +234,7 @@ def obj_info(ob, with_mesh: bool = True) -> dict:
         # 没有父物体、没有物理时，这俩值相同。
         "worldLocation": [round(float(v), 6) for v in _world_xyz(ob)],
         # 输入一律按**度**（各处 math.radians），读出来也必须是度，
-        # 否则 `旋转 物体 (查看物体 物体)\旋转` 这种往返会得到垃圾。
+        # 否则 `旋转 物体 (选中的 物体)\旋转` 这种往返会得到垃圾。
         "rotation": [round(math.degrees(float(v)), 6)
                      for v in getattr(ob, "rotation_euler", (0, 0, 0))],
         "scale": [round(float(v), 6) for v in ob.scale],
@@ -304,7 +323,7 @@ def _topology_same(me, verts, faces) -> bool:
 def _snapshot_mesh(ob, me) -> dict:
     """把 clear_geometry() 会抹掉的一切先抄下来。
 
-    `from_pydata` 只会重建点线面；UV、颜色属性、顶点组、尖锐边、缝合边、
+    `from_pydata` 只会重建点、边、面；UV、颜色属性、顶点组、尖锐边、缝合边、
     逐面材质、自定义属性、形态键 —— 一个都不会回来。所以得自己存自己恢复。
     """
     snap: dict = {
@@ -620,18 +639,20 @@ def mesh_counts(ob) -> dict:
 
 # ------------------------------------------------------------------ 选择集
 # 选择状态存在插件侧（按物体名 + 元素类型），这样 Arturo 脚本可以在
-# 「物体模式」下安全地做点线面编辑，不依赖 Blender 的编辑模式上下文。
+# 「物体模式」下安全地做点 / 边 / 面编辑，不依赖 Blender 的编辑模式上下文。
 _SELECTION: dict[str, dict[str, list[int]]] = {}
 
 
 def selection_for(name: str) -> dict[str, list[int]]:
-    return _SELECTION.setdefault(name, {"verts": [], "edges": [], "faces": []})
+    return _SELECTION.setdefault(name, {
+        "verts": [], "edges": [], "faces": [], "elements": [],
+    })
 
 
 def set_selection(name: str, kind: str, indices: Iterable[int]) -> list[int]:
     sel = selection_for(name)
     sel[kind] = sorted(set(int(i) for i in indices))
-    _LAST_KIND[name] = kind          # 记住"刚才挑的是点还是面"
+    _LAST_KIND[name] = kind          # 记住刚才挑的是点、边还是面
     return sel[kind]
 
 
@@ -641,17 +662,57 @@ _LAST_KIND: dict[str, str] = {}
 def last_kind(name: str, default: str = "faces") -> str:
     """最近一次选择用的元素类型。
 
-    这样「框选点 → 移动选区」不用再写 .元素:"verts"：
-    你挑的是什么，接着动的就是什么。
+    记住最近一次的网格层级，供「当前选区」和层级转换等读取操作复用。
     """
     return _LAST_KIND.get(name, default)
 
 
 def get_selection(ob, kind: str, required: bool = True) -> list[int]:
+    """读取插件为脚本操作保存的选择集。"""
     sel = selection_for(ob.name).get(kind) or []
     if not sel and required:
         raise OpError("no_selection", name=ob.name)
     return list(sel)
+
+
+def read_selection(ob, kind: str, required: bool = True) -> list[int]:
+    """读取 Blender 当前网格选择；编辑模式优先从 BMesh 取实时选择。
+
+    `get_selection` 是 Arturo 修改操作自己的选择缓存；用户在 Blender 编辑模式
+    里手选组件时不会更新这份缓存。因此只读查询必须看 Blender 本身的 `.select`
+    标志，才能返回 UI 当前选中的编号。替身 bpy 或不支持该接口时回退到缓存。
+    """
+    selected = None
+    collections = {
+        "verts": "vertices",
+        "edges": "edges",
+        "faces": "polygons",
+    }
+    collection_name = collections.get(kind)
+    if collection_name is not None:
+        try:
+            me = mesh_of(ob)
+            if getattr(ob, "mode", "") == "EDIT":
+                import bmesh  # noqa: PLC0415
+                bm = bmesh.from_edit_mesh(me)
+                sequence = {"verts": bm.verts, "edges": bm.edges,
+                            "faces": bm.faces}[kind]
+                sequence.ensure_lookup_table()
+                sequence.index_update()
+                selected = [int(item.index) for item in sequence if item.select]
+            else:
+                coll = getattr(me, collection_name, None)
+                if coll is not None:
+                    selected = [i for i, item in enumerate(coll)
+                                if bool(getattr(item, "select", False))]
+        except Exception:  # noqa: BLE001 — 非网格物体或替身 API 不完整
+            selected = None
+
+    if selected is None:
+        selected = get_selection(ob, kind, required=False)
+    if not selected and required:
+        raise OpError("no_selection", name=ob.name)
+    return list(selected)
 
 
 def forget_kind(name: str) -> None:
@@ -660,6 +721,7 @@ def forget_kind(name: str) -> None:
 
 def clear_selection(name: str) -> None:
     _SELECTION.pop(name, None)
+    forget_kind(name)
 
 
 def sync_selection_flags(ob) -> None:
@@ -669,10 +731,20 @@ def sync_selection_flags(ob) -> None:
     except OpError:
         return
     sel = selection_for(ob.name)
-    for coll, key in ((getattr(me, "vertices", []), "verts"),
-                      (getattr(me, "edges", []), "edges"),
-                      (getattr(me, "polygons", []), "faces")):
-        chosen = set(sel.get(key) or [])
+    verts, edges, faces = read_mesh(ob)
+    vsel = set(sel.get("verts") or [])
+    esel = set(sel.get("edges") or [])
+    fsel = set(sel.get("faces") or [])
+    elements = mesh_elements(verts, edges, faces) if sel.get("elements") else []
+    for element_index in sel.get("elements") or []:
+        if 0 <= element_index < len(elements):
+            element = elements[element_index]
+            vsel.update(element["verts"])
+            esel.update(element["edges"])
+            fsel.update(element["faces"])
+    for coll, chosen in ((getattr(me, "vertices", []), vsel),
+                         (getattr(me, "edges", []), esel),
+                         (getattr(me, "polygons", []), fsel)):
         for i, el in enumerate(coll):
             try:
                 el.select = i in chosen

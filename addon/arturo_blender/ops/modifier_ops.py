@@ -11,6 +11,22 @@ from ..core.registry import A, O, OpError, op
 from . import _bl
 
 # 常用修改器的友好别名 → bpy 类型
+_MIRROR_HELPER_PREFIX = "__ARTURO_MIRROR_PLANE__"
+
+
+def _cleanup_mirror_helper(helper) -> None:
+    """删掉不再被任何 MIRROR 修改器引用的插件辅助 Empty。"""
+    if helper is None or not getattr(helper, "name", "").startswith(_MIRROR_HELPER_PREFIX):
+        return
+    b = _bl.bpy()
+    still_used = any(
+        getattr(mod, "mirror_object", None) is helper
+        for ob in b.data.objects
+        for mod in getattr(ob, "modifiers", ()))
+    if not still_used:
+        b.data.objects.remove(helper, do_unlink=True)
+
+
 ALIASES = {
     "subsurf": "SUBSURF", "subdivision": "SUBSURF",
     "solidify": "SOLIDIFY", "mirror": "MIRROR", "array": "ARRAY",
@@ -21,6 +37,33 @@ ALIASES = {
     "boolean": "BOOLEAN", "shrinkwrap": "SHRINKWRAP", "smooth": "SMOOTH",
     "curve": "CURVE", "lattice": "LATTICE", "build": "BUILD",
 }
+
+# Blender 5.3 Modifier.type enum identifiers. Grease Pencil entries and other
+# feature-dependent identifiers can vary across Blender versions/builds.
+BLENDER_MODIFIER_TYPES_53 = (
+    "GREASE_PENCIL_VERTEX_WEIGHT_PROXIMITY", "DATA_TRANSFER", "MESH_CACHE",
+    "MESH_SEQUENCE_CACHE", "NORMAL_EDIT", "WEIGHTED_NORMAL", "UV_PROJECT",
+    "UV_WARP", "VERTEX_WEIGHT_EDIT", "VERTEX_WEIGHT_MIX",
+    "VERTEX_WEIGHT_PROXIMITY", "GREASE_PENCIL_COLOR", "GREASE_PENCIL_TINT",
+    "GREASE_PENCIL_OPACITY", "GREASE_PENCIL_VERTEX_WEIGHT_ANGLE",
+    "GREASE_PENCIL_TIME", "GREASE_PENCIL_TEXTURE", "ARRAY", "BEVEL",
+    "BOOLEAN", "BUILD", "DECIMATE", "EDGE_SPLIT", "NODES", "MASK",
+    "MIRROR", "MESH_TO_VOLUME", "MULTIRES", "REMESH", "SCREW", "SKIN",
+    "SOLIDIFY", "SUBSURF", "TRIANGULATE", "VOLUME_TO_MESH", "WELD",
+    "WIREFRAME", "GREASE_PENCIL_ARRAY", "GREASE_PENCIL_BUILD",
+    "GREASE_PENCIL_LENGTH", "LINEART", "GREASE_PENCIL_MIRROR",
+    "GREASE_PENCIL_MULTIPLY", "GREASE_PENCIL_SIMPLIFY", "GREASE_PENCIL_SUBDIV",
+    "GREASE_PENCIL_ENVELOPE", "GREASE_PENCIL_OUTLINE", "ARMATURE", "CAST",
+    "CURVE", "DISPLACE", "HOOK", "LAPLACIANDEFORM", "LATTICE",
+    "MESH_DEFORM", "SHRINKWRAP", "SIMPLE_DEFORM", "SMOOTH",
+    "CORRECTIVE_SMOOTH", "LAPLACIANSMOOTH", "SURFACE_DEFORM", "WARP",
+    "WAVE", "VOLUME_DISPLACE", "GREASE_PENCIL_HOOK", "GREASE_PENCIL_NOISE",
+    "GREASE_PENCIL_OFFSET", "GREASE_PENCIL_SMOOTH", "GREASE_PENCIL_THICKNESS",
+    "GREASE_PENCIL_LATTICE", "GREASE_PENCIL_DASH", "GREASE_PENCIL_ARMATURE",
+    "GREASE_PENCIL_SHRINKWRAP", "CLOTH", "COLLISION", "DYNAMIC_PAINT",
+    "EXPLODE", "FLUID", "OCEAN", "PARTICLE_INSTANCE", "PARTICLE_SYSTEM",
+    "SOFT_BODY", "SURFACE",
+)
 
 
 def _mod_type(name: str) -> str:
@@ -60,8 +103,16 @@ def _info(mod) -> dict:
 
 
 @op("modifier.add",
-    args=(A("objects", "objects", "一个或一批物体"), A("type", "string", "类型，如 subsurf / bevel"),
-          A("settings", "dict", "参数字典，如 #[levels: 2]；不用设就写 #[]")),
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("type", "string",
+            "Blender Modifier.type 枚举 ID；Blender 5.3 的标识符列在下方。"
+            "常用别名：subsurf/subdivision、solidify、mirror、array、bevel、screw、"
+            "remesh、decimate、wave、cast、displace、simpledeform、weld、triangulate、"
+            "wireframe、boolean、shrinkwrap、smooth、curve、lattice、build",
+            choices=BLENDER_MODIFIER_TYPES_53),
+          A("settings", "dict",
+            "修改器属性字典，如 #[levels: 2]；属性名与枚举值由该修改器类型的 Blender RNA 决定；"
+            "不用设置就写 #[]")),
     opts=(O("name", "string", None, "修改器名称"),),
     returns="dict", doc="加一个修改器（通用入口；常用的几种另有专门的词）",
     examples=('加修改器 柱子 "bevel" #[width: 0.02 segments: 3]',))
@@ -104,51 +155,420 @@ def modifier_solidify(objects, thickness, name=None):  # noqa: A002
     return _add(objects, "solidify", {"thickness": float(thickness)}, name)
 
 
-@op("modifier.bevel", args=(A("objects", "objects", "一个或一批物体"), A("width", "number", "倒角宽度"),
-                            A("segments", "int", "段数，越大越圆")),
-    opts=(O("name", "string", None, "修改器名称"),
-          O("edges", "any", None,
-            "只倒这些边（边编号或编号表）。不给就按 angle 或整个物体"),
-          O("angle", "number", None,
-            "只倒夹角大于这个度数的边，平缓的接缝留着不动")),
-    returns="dict", doc="倒角：把硬边磨圆。可以只倒指定的边，或只倒够尖的边",
-    examples=("倒角 柱子 0.02 3",
-              "倒角.边表: [0 1 2] 柱子 0.05 4",
-              "倒角.角度: 45 柱子 0.02 3"))
-def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
-                   edges=None, angle=None):
+def _bevel_values(value, param: str, *, integer: bool = False):
+    """Validate a scalar or per-edge bevel-value array."""
     import math
 
-    settings = {"width": float(width), "segments": int(segments)}
-    if edges is not None:
-        # 「只倒这几条边」在 Blender 里没有直接入口，官方路子是给边刷
-        # 权重、再让修改器只认有权重的边。4.x 之后权重从 edge.bevel_weight
-        # 搬进了名叫 bevel_weight_edge 的属性层，5.3 上只有这一条路。
-        settings["limit_method"] = "WEIGHT"
-    elif angle is not None:
+    is_array = isinstance(value, (list, tuple))
+    raw_values = list(value) if is_array else [value]
+    expect = ("正整数，或与选中顶点 / 边 / 面一一对应的正整数数组" if integer else
+              "有限非负数字，或与选中顶点 / 边 / 面一一对应的数字数组")
+    if not raw_values:
+        raise OpError("bad_type", op="modifier.bevel", param=param,
+                      expect=expect, got=repr(value))
+
+    values = []
+    for raw in raw_values:
+        if isinstance(raw, bool):
+            raise OpError("bad_type", op="modifier.bevel", param=param,
+                          expect=expect, got=repr(value))
+        try:
+            if integer:
+                if isinstance(raw, str):
+                    number = float(raw.strip())
+                    if not math.isfinite(number) or not number.is_integer():
+                        raise ValueError
+                    parsed = int(number)
+                elif isinstance(raw, int):
+                    parsed = raw
+                elif isinstance(raw, float) and math.isfinite(raw) and raw.is_integer():
+                    parsed = int(raw)
+                else:
+                    raise ValueError
+                if parsed < 1:
+                    raise ValueError
+            else:
+                parsed = float(raw)
+                if not math.isfinite(parsed) or parsed < 0:
+                    raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise OpError("bad_type", op="modifier.bevel", param=param,
+                          expect=expect, got=repr(value)) from None
+        values.append(parsed)
+    return values, is_array
+
+
+def _bevel_values_for_selection(values, is_array: bool, selected_count: int,
+                                param: str) -> list:
+    if is_array:
+        if len(values) != selected_count:
+            raise OpError("bad_type", op="modifier.bevel", param=param,
+                          expect=f"{selected_count} 个（与当前选区一一对应）",
+                          got=f"{len(values)} 个")
+        return list(values)
+    return list(values) * selected_count
+
+
+def _bevel_edge_on_source_segment(edge, layer, source_index: int,
+                                  endpoints: tuple) -> bool:
+    """Find a surviving piece of an original edge after earlier bevels.
+
+    Beveling one edge can replace adjacent original edges with shortened pieces.
+    The temporary BMesh edge layer keeps their source index; projection onto the
+    original line filters out the new cross-edges around the bevel corner.
+    """
+    if not edge.is_valid or edge[layer] != source_index:
+        return False
+    if (edge.verts[0].co - edge.verts[1].co).length_squared <= 1e-20:
+        # BMesh bevel may leave a tagged zero-length edge at a clipped corner;
+        # passing it back into the next bevel can fail or corrupt topology.
+        return False
+    p0, p1 = endpoints
+    direction = p1 - p0
+    length_squared = direction.length_squared
+    if length_squared <= 1e-20:
+        return False
+    length = length_squared ** 0.5
+    distance_tolerance = max(1e-6, length * 1e-5)
+    parameter_tolerance = distance_tolerance / length
+    for vertex in edge.verts:
+        relative = vertex.co - p0
+        t = relative.dot(direction) / length_squared
+        if t < -parameter_tolerance or t > 1.0 + parameter_tolerance:
+            return False
+        projected = p0 + direction * t
+        if (vertex.co - projected).length > distance_tolerance:
+            return False
+    return True
+
+
+def _apply_bevel_arrays(ob, edge_indices: list[int], widths: list[float],
+                        segments: list[int]) -> dict:
+    """Bake per-edge width/segment pairs into mesh geometry with BMesh."""
+    import bmesh  # noqa: PLC0415
+
+    me = _bl.mesh_of(ob)
+    bm = bmesh.new()
+    source_layer = None
+    bevels = []
+    try:
+        bm.from_mesh(me)
+        bm.edges.ensure_lookup_table()
+        bm.edges.index_update()
+        for index in edge_indices:
+            if not 0 <= index < len(bm.edges):
+                raise OpError("bad_index", index=index, count=len(bm.edges))
+
+        layer_name = "__arturo_bevel_source_edge"
+        suffix = 1
+        while bm.edges.layers.int.get(layer_name) is not None:
+            layer_name = f"__arturo_bevel_source_edge_{suffix}"
+            suffix += 1
+        source_layer = bm.edges.layers.int.new(layer_name)
+        for edge in bm.edges:
+            edge[source_layer] = edge.index
+
+        source_segments = {}
+        for index in edge_indices:
+            edge = bm.edges[index]
+            source_segments[index] = (edge.verts[0].co.copy(), edge.verts[1].co.copy())
+
+        for index, width, segment_count in zip(edge_indices, widths, segments):
+            if width == 0:
+                bevels.append({"edge": index, "width": width,
+                               "segments": segment_count, "applied": False})
+                continue
+            endpoints = source_segments[index]
+            targets = [edge for edge in bm.edges
+                       if _bevel_edge_on_source_segment(
+                           edge, source_layer, index, endpoints)]
+            if not targets:
+                raise OpError("blender_error",
+                              detail=f"逐边倒角时找不到原边 {index} 的剩余网格边")
+            bmesh.ops.bevel(bm, geom=targets, offset=float(width),
+                            segments=int(segment_count), profile=0.5,
+                            clamp_overlap=True, loop_slide=True)
+            bevels.append({"edge": index, "width": width,
+                           "segments": segment_count, "applied": True})
+
+        bm.normal_update()
+        bm.edges.layers.int.remove(source_layer)
+        source_layer = None
+        bm.to_mesh(me)
+        me.update()
+    except OpError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise OpError("blender_error", detail=f"逐边倒角失败（{ob.name}）：{exc}") from exc
+    finally:
+        bm.free()
+
+    # Topology changes invalidate old component indices. Clear both the Arturo
+    # cache and Blender's component-selection flags so later ops cannot use stale IDs.
+    _bl.clear_selection(ob.name)
+    _bl.sync_selection_flags(ob)
+    return dict(_bl.obj_info(ob), modifier=None, applied=True, bevels=bevels)
+
+
+def _apply_bevel_vertex_arrays(ob, vertex_indices: list[int], widths: list[float],
+                               segments: list[int]) -> dict:
+    """Bake per-vertex bevels into mesh geometry with BMesh."""
+    import bmesh  # noqa: PLC0415
+
+    me = _bl.mesh_of(ob)
+    bm = bmesh.new()
+    source_layer = None
+    bevels = []
+    try:
+        bm.from_mesh(me)
+        bm.verts.ensure_lookup_table()
+        bm.verts.index_update()
+        for index in vertex_indices:
+            if not 0 <= index < len(bm.verts):
+                raise OpError("bad_index", index=index, count=len(bm.verts))
+
+        layer_name = "__arturo_bevel_source_vertex"
+        suffix = 1
+        while bm.verts.layers.int.get(layer_name) is not None:
+            layer_name = f"__arturo_bevel_source_vertex_{suffix}"
+            suffix += 1
+        source_layer = bm.verts.layers.int.new(layer_name)
+        source_coords = {}
+        for vertex in bm.verts:
+            source_layer_value = vertex.index
+            vertex[source_layer] = source_layer_value
+        for index in vertex_indices:
+            source_coords[index] = bm.verts[index].co.copy()
+
+        for index, width, segment_count in zip(vertex_indices, widths, segments):
+            if width == 0:
+                bevels.append({"vertex": index, "width": width,
+                               "segments": segment_count, "applied": False})
+                continue
+            origin = source_coords[index]
+            candidates = [vertex for vertex in bm.verts
+                          if vertex.is_valid and vertex[source_layer] == index]
+            if not candidates:
+                raise OpError("blender_error",
+                              detail=f"逐顶点倒角时找不到原顶点 {index} 的后代")
+            target = min(candidates, key=lambda vertex: (vertex.co - origin).length_squared)
+            if (target.co - origin).length > 1e-6:
+                raise OpError("blender_error",
+                              detail=f"逐顶点倒角时找不到原顶点 {index} 的剩余顶点")
+            bmesh.ops.bevel(bm, geom=[target], offset=float(width),
+                            segments=int(segment_count), profile=0.5,
+                            clamp_overlap=True, loop_slide=True,
+                            affect="VERTICES")
+            bevels.append({"vertex": index, "width": width,
+                           "segments": segment_count, "applied": True})
+
+        bm.normal_update()
+        bm.verts.layers.int.remove(source_layer)
+        source_layer = None
+        bm.to_mesh(me)
+        me.update()
+    except OpError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise OpError("blender_error", detail=f"逐顶点倒角失败（{ob.name}）：{exc}") from exc
+    finally:
+        bm.free()
+
+    _bl.clear_selection(ob.name)
+    _bl.sync_selection_flags(ob)
+    return dict(_bl.obj_info(ob), modifier=None, applied=True,
+                selectionKind="verts", bevels=bevels)
+
+
+def _bevel_face_edge_indices(ob, face_indices: list[int]) -> dict[int, list[int]]:
+    """Map selected face IDs to their boundary edge IDs in the current mesh."""
+    me = _bl.mesh_of(ob)
+    edge_by_vertices = {
+        tuple(sorted(int(vertex) for vertex in edge.vertices)): edge.index
+        for edge in me.edges
+    }
+    result = {}
+    for face_index in face_indices:
+        if not 0 <= face_index < len(me.polygons):
+            raise OpError("bad_index", index=face_index, count=len(me.polygons))
+        vertices = [int(vertex) for vertex in me.polygons[face_index].vertices]
+        face_edges = []
+        for position, vertex in enumerate(vertices):
+            next_vertex = vertices[(position + 1) % len(vertices)]
+            edge_index = edge_by_vertices.get(tuple(sorted((vertex, next_vertex))))
+            if edge_index is None:
+                raise OpError("blender_error",
+                              detail=f"面 {face_index} 的边 ({vertex}, {next_vertex}) 不在网格边表中")
+            face_edges.append(edge_index)
+        result[face_index] = sorted(set(face_edges))
+    return result
+
+
+def _plan_bevel_face_arrays(ob, face_indices: list[int], widths: list[float],
+                            segments: list[int]) -> dict:
+    """Validate and map per-face values to the face boundary edges they affect."""
+    if len(face_indices) != len(widths) or len(face_indices) != len(segments):
+        raise OpError("bad_type", op="modifier.bevel", param="width",
+                      expect=f"{len(face_indices)} 组逐面宽度和段数",
+                      got=f"{len(widths)} 个宽度 / {len(segments)} 个段数")
+    face_edges = _bevel_face_edge_indices(ob, face_indices)
+    edge_values = {}
+    for face_index, width, segment_count in zip(face_indices, widths, segments):
+        for edge_index in face_edges[face_index]:
+            previous = edge_values.get(edge_index)
+            current = (width, segment_count)
+            if previous is not None and previous != current:
+                param = "width" if previous[0] != width else "segments"
+                raise OpError("bad_type", op="modifier.bevel", param=param,
+                              expect="相邻选中面的共享边使用相同宽度和段数",
+                              got=f"边 {edge_index}: {previous} / {current}")
+            edge_values[edge_index] = current
+
+    edge_indices = sorted(edge_values)
+    return {
+        "face_edges": face_edges,
+        "edge_indices": edge_indices,
+        "widths": [edge_values[index][0] for index in edge_indices],
+        "segments": [edge_values[index][1] for index in edge_indices],
+    }
+
+
+def _apply_bevel_face_arrays(ob, face_indices: list[int], widths: list[float],
+                             segments: list[int], plan: dict | None = None) -> dict:
+    """Bake a validated per-face bevel plan into boundary edges."""
+    plan = plan or _plan_bevel_face_arrays(ob, face_indices, widths, segments)
+    result = _apply_bevel_arrays(ob, plan["edge_indices"],
+                                 plan["widths"], plan["segments"])
+    result["selectionKind"] = "faces"
+    result["bevels"] = [
+        {"face": face_index, "width": width, "segments": segment_count,
+         "edges": plan["face_edges"][face_index], "applied": width > 0}
+        for face_index, width, segment_count in zip(face_indices, widths, segments)
+    ]
+    return result
+
+
+@op("modifier.bevel",
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("width", "any", "单个倒角宽度；也可给与当前选区一一对应的数组"),
+          A("segments", "any", "单个分段数；也可给与当前选区一一对应的数组")),
+    opts=(O("name", "string", None, "修改器名称（数组逐元素模式不创建修改器）"),
+          O("verts", "bool", False, "对当前选中的顶点倒角；裸写 .顶点"),
+          O("edges", "bool", False, "对当前选中的边倒角；裸写 .边"),
+          O("faces", "bool", False, "对当前选中的面倒角；裸写 .面"),
+          O("angle", "number", None,
+            "只倒夹角大于这个度数的边，平缓的接缝留着不动")),
+    returns="dict", doc="给整个物体或当前顶点/边/面选区倒角；.顶点 / .边 / .面 是纯开关；面选区展开为边界边；宽度和段数可各用单值或逐选区数组",
+    examples=("倒角 柱子 0.02 3",
+              "按编号选.边 柱子 [0 1 2] | 倒角.边 0.05 4",
+              "按编号选.边 柱子 [0 1 2] | 倒角.边 [0.02 0.04 0.06] [1 2 3]",
+              "按编号选.点 柱子 [0 1] | 倒角.顶点 0.05 2",
+              "按编号选.面 柱子 [0 1] | 倒角.面 [0.02 0.04] [1 2]",
+              "倒角.角度: 45 柱子 0.02 3"),
+    attributes_before_last=True)
+def modifier_bevel(objects, width, segments, name=None,  # noqa: A002
+                   verts=False, edges=False, faces=False, angle=None):
+    import math
+
+    widths, widths_are_array = _bevel_values(width, "width")
+    segment_values, segments_are_array = _bevel_values(
+        segments, "segments", integer=True)
+    array_mode = widths_are_array or segments_are_array
+
+    selected_modes = [kind for kind, enabled in
+                      (("verts", verts), ("edges", edges), ("faces", faces))
+                      if enabled]
+    if len(selected_modes) > 1:
+        raise OpError("bad_type", op="modifier.bevel", param="selectionKind",
+                      expect=".顶点 / .边 / .面 只能选一种",
+                      got=" / ".join(selected_modes))
+    kind = selected_modes[0] if selected_modes else None
+
+    if array_mode and kind is None:
+        param = "width" if widths_are_array else "segments"
+        raise OpError("bad_type", op="modifier.bevel", param=param,
+                      expect="标量；逐元素数组必须配合 .顶点 / .边 / .面 之一",
+                      got="数组")
+
+    if kind is not None:
+        if array_mode and name is not None:
+            raise OpError("bad_type", op="modifier.bevel", param="name",
+                          expect="逐元素数组直接写入网格，不创建命名修改器",
+                          got=repr(name))
+        obs = _bl.resolve_objects(objects)
+        selected_by_object = {
+            ob.name: _bl.read_selection(ob, kind, required=True)
+            for ob in obs
+        }
+
+        if array_mode:
+            prepared = []
+            for ob in obs:
+                selected = selected_by_object[ob.name]
+                aligned_widths = _bevel_values_for_selection(
+                    widths, widths_are_array, len(selected), "width")
+                aligned_segments = _bevel_values_for_selection(
+                    segment_values, segments_are_array, len(selected), "segments")
+                face_plan = (_plan_bevel_face_arrays(
+                    ob, selected, aligned_widths, aligned_segments)
+                    if kind == "faces" else None)
+                prepared.append((ob, selected, aligned_widths,
+                                 aligned_segments, face_plan))
+            results = []
+            for ob, selected, aligned_widths, aligned_segments, face_plan in prepared:
+                if kind == "edges":
+                    result = _apply_bevel_arrays(
+                        ob, selected, aligned_widths, aligned_segments)
+                elif kind == "verts":
+                    result = _apply_bevel_vertex_arrays(
+                        ob, selected, aligned_widths, aligned_segments)
+                else:
+                    result = _apply_bevel_face_arrays(
+                        ob, selected, aligned_widths, aligned_segments, face_plan)
+                results.append(result)
+            return _bl.shaped(objects, results)
+
+        for ob in obs:
+            selected = selected_by_object[ob.name]
+            if kind == "faces":
+                edges_for_faces = _bevel_face_edge_indices(ob, selected)
+                edge_ids = sorted({index for row in edges_for_faces.values()
+                                   for index in row})
+                _paint_bevel_weight(ob, edge_ids, "edges")
+            else:
+                _paint_bevel_weight(ob, selected, kind)
+        settings = {"width": float(widths[0]), "segments": int(segment_values[0]),
+                    "limit_method": "WEIGHT",
+                    "affect": "VERTICES" if kind == "verts" else "EDGES"}
+        return _add(objects, "bevel", settings, name)
+
+    settings = {"width": float(widths[0]), "segments": int(segment_values[0])}
+    if angle is not None:
         settings["limit_method"] = "ANGLE"
-        settings["angle_limit"] = math.radians(float(angle))  # Blender 存弧度
+        settings["angle_limit"] = math.radians(float(angle))  # Blender stores radians
     else:
         settings["limit_method"] = "NONE"
-
-    if edges is not None:
-        for ob in _bl.resolve_objects(objects):
-            _paint_bevel_weight(ob, edges)
     return _add(objects, "bevel", settings, name)
 
 
-def _paint_bevel_weight(ob, edges) -> None:
+def _paint_bevel_weight(ob, indices, kind: str = "edges") -> None:
     me = getattr(ob, "data", None)
     if me is None or not hasattr(me, "edges"):
         raise OpError("bad_type", op="modifier.bevel", param="objects",
                       expect="网格物体", got=getattr(ob, "name", "?"))
-    idx, _single = _bl.indices(edges, len(me.edges))
+    if kind == "verts":
+        attribute_name, domain, count = "bevel_weight_vert", "POINT", len(me.vertices)
+    elif kind == "edges":
+        attribute_name, domain, count = "bevel_weight_edge", "EDGE", len(me.edges)
+    else:
+        raise OpError("bad_type", op="modifier.bevel", param="selectionKind",
+                      expect="verts / edges", got=kind)
+    idx, _single = _bl.indices(indices, count)
     attrs = me.attributes
-    layer = attrs.get("bevel_weight_edge")
+    layer = attrs.get(attribute_name)
     if layer is None:
-        layer = attrs.new("bevel_weight_edge", "FLOAT", "EDGE")
-    # 先清零再刷：否则上一次倒角留下的权重会跟这次叠在一起，
-    # 用户以为只倒了 3 条边，结果上回那 10 条也跟着倒。
+        layer = attrs.new(attribute_name, "FLOAT", domain)
+    # Each selection pass replaces previous weights in its own domain.
     for d in layer.data:
         d.value = 0.0
     for i in idx:
@@ -167,16 +587,54 @@ def modifier_array(objects, count, offset, name=None):  # noqa: A002
                  "constant_offset_displace": [float(v) for v in offset]}, name)
 
 
-@op("modifier.mirror", args=(A("objects", "objects", "一个或一批物体"), A("axis", "string", "轴：x / y / z")),
-    opts=(O("name", "string", None, "修改器名称"),),
-    returns="dict", doc="镜像：沿某个轴对称复制",
-    examples=('镜像 左手 "x"',))
-def modifier_mirror(objects, axis, name=None):  # noqa: A002
-    a = str(axis).strip().lower()
-    if a not in ("x", "y", "z"):
-        raise OpError("bad_type", op="modifier.mirror", param="axis",
-                      expect="x|y|z", got=str(axis))
-    return _add(objects, "mirror", {"use_axis": [a == "x", a == "y", a == "z"]}, name)
+@op("modifier.mirror",
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("position", "vec3", "镜像平面上的世界坐标 [x y z]")),
+    opts=(O("x", "bool", False, "沿 X 轴镜像"),
+          O("y", "bool", False, "沿 Y 轴镜像"),
+          O("z", "bool", False, "沿 Z 轴镜像"),
+          O("name", "string", None, "修改器名称")),
+    returns="dict", doc="在指定世界坐标上建立镜像平面（内部使用隐藏 Empty）；轴用 .x / .y / .z 选择，可组合，默认 X",
+    examples=('创建立方体 1 [1 0 0] | 镜像.x [0 0 0]',
+              '创建立方体 1 [0 1 0] | 镜像.y [0 0 0]',
+              '创建立方体 1 [0 0 1] | 镜像.z [0 0 0]'),
+    attributes_before_last=True)
+def modifier_mirror(objects, position, x=False, y=False, z=False,
+                    name=None):  # noqa: A002
+    import bpy
+
+    obs = _bl.resolve_objects(objects)
+    axes = [bool(x), bool(y), bool(z)]
+    if not any(axes):
+        axes[0] = True
+
+    # MirrorModifier 没有可直接写入的平面坐标；它用一个参考物体的原点
+    # 定义平面。建一个隐藏的 Empty，这样坐标不必通过改目标物体的原点
+    # 或网格来实现，多个目标也能共用同一个平面。
+    helper = bpy.data.objects.new(_MIRROR_HELPER_PREFIX, None)
+    try:
+        _bl.scene().collection.objects.link(helper)
+        helper.location = tuple(position)
+        helper.empty_display_type = "PLAIN_AXES"
+        helper.empty_display_size = 0.05
+        helper.hide_render = True
+        helper.hide_set(True)
+
+        out = []
+        for ob in obs:
+            mod = ob.modifiers.new(name=name or "Mirror", type="MIRROR")
+            if mod is None:
+                raise OpError("blender_error", detail="无法创建 MIRROR 修改器")
+            mod.use_axis = axes
+            mod.mirror_object = helper
+            out.append(dict(_bl.obj_info(ob), modifier=mod.name))
+    except Exception:
+        # 创建过程中失败时别把悬空的隐藏 Empty 留在用户文件里。
+        if not any(getattr(mod, "mirror_object", None) is helper
+                   for target in bpy.data.objects for mod in getattr(target, "modifiers", ())):
+            bpy.data.objects.remove(helper, do_unlink=True)
+        raise
+    return _bl.shaped(objects, out)
 
 
 @op("modifier.set",
@@ -204,26 +662,36 @@ def modifier_list(object):  # noqa: A002
 def modifier_remove(object, name):  # noqa: A002
     ob = _bl.resolve_object(object)
     mod = _find(ob, name)
+    helper = getattr(mod, "mirror_object", None)
     ob.modifiers.remove(mod)
+    _cleanup_mirror_helper(helper)
     return {"object": ob.name, "removed": name}
 
 
 @op("modifier.apply",
-    args=(A("object", "object", "物体"), A("name", "string", "修改器名称")),
-    opts=(), returns="dict", doc="应用（烘焙）一个修改器到网格")
-def modifier_apply(object, name):  # noqa: A002
+    args=(A("object", "object", "物体"),),
+    opts=(O("name", "string", None, "只应用这个修改器；省略则应用全部"),),
+    returns="dict", doc="把修改器效果烘进网格；默认应用全部修改器",
+    examples=("应用修改器 柱子", '应用修改器.名称: "Bevel" 柱子'))
+def modifier_apply(object, name=None):  # noqa: A002
     b = _bl.bpy()
     ob = _bl.resolve_object(object)
-    _find(ob, name)
-    try:
-        ctx = b.context.copy()
-        ctx["object"] = ob
-        ctx["active_object"] = ob
-        with b.context.temp_override(**ctx):
-            b.ops.object.modifier_apply(modifier=name)
-    except Exception as exc:  # noqa: BLE001
-        raise OpError("blender_error", detail=f"modifier_apply: {exc}") from exc
-    return {"object": ob.name, "applied": name}
+    names = [name] if name is not None else [m.name for m in ob.modifiers]
+    applied = []
+    for mod_name in names:
+        mod = _find(ob, mod_name)
+        helper = getattr(mod, "mirror_object", None)
+        try:
+            ctx = b.context.copy()
+            ctx["object"] = ob
+            ctx["active_object"] = ob
+            with b.context.temp_override(**ctx):
+                b.ops.object.modifier_apply(modifier=mod_name)
+        except Exception as exc:  # noqa: BLE001
+            raise OpError("blender_error", detail=f"modifier_apply: {exc}") from exc
+        applied.append(mod_name)
+        _cleanup_mirror_helper(helper)
+    return {"object": ob.name, "applied": applied}
 
 
 @op("modifier.move",
@@ -246,31 +714,60 @@ def modifier_move(object, name, index):  # noqa: A002
     return _bl.obj_info(ob)
 
 
-_BOOL_MODES = {"差集": "DIFFERENCE", "difference": "DIFFERENCE", "减": "DIFFERENCE",
-               "交集": "INTERSECT", "intersect": "INTERSECT", "交": "INTERSECT",
-               "并集": "UNION", "union": "UNION", "并": "UNION"}
+def _boolean_choice(op_id, param, choices, default):
+    """从互斥的中文布尔开关中取出布尔操作或求解器。"""
+    selected = [(value, label) for value, enabled, label in choices if enabled]
+    if len(selected) > 1:
+        labels = [label for _value, _enabled, label in choices]
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="只能启用一个：" + " / ".join(labels),
+                      got=" / ".join(label for _value, label in selected))
+    return selected[0][0] if selected else default
+
+
+def _boolean_solver_value(mod, requested):
+    """将「快速」映射到当前 Blender 支持的快速求解器枚举。
+
+    旧版把该选项叫 ``FAST``；Blender 5.3 使用 ``FLOAT``。fakebpy 没有
+    RNA 枚举信息，沿用请求值即可。
+    """
+    try:
+        supported = {item.identifier
+                     for item in mod.bl_rna.properties["solver"].enum_items}
+    except (AttributeError, KeyError, TypeError):
+        return requested
+    if requested in supported:
+        return requested
+    if requested == "FAST" and "FLOAT" in supported:
+        return "FLOAT"
+    raise OpError("bad_type", op="modifier.boolean", param="solver",
+                  expect=" / ".join(sorted(supported)), got=requested)
 
 
 @op("modifier.boolean",
     args=(A("objects", "objects", "被切的物体，一个或一批"),
           A("cutter", "object", "拿来切的物体")),
-    opts=(O("mode", "string", None, "差集（默认）/ 交集 / 并集"),
-          O("solver", "string", None, "求解器：exact（默认）/ fast"),
+    opts=(O("difference", "bool", False, "差集（默认）"),
+          O("intersect", "bool", False, "交集"),
+          O("union", "bool", False, "并集"),
+          O("exact", "bool", False, "精确求解（默认）"),
+          O("fast", "bool", False, "快速求解"),
           O("apply", "bool", False, "立刻应用，不留修改器"),
           O("hide", "bool", False, "顺手把切割物体藏起来")),
     returns="any",
-    doc="布尔运算。省掉「加修改器 x \"boolean\" #[...]」那个字典",
-    examples=('布尔 墙 窗洞', '找物体 "墙*" | 布尔 .方式: "交集" .隐藏切割物体 窗洞'))
-def modifier_boolean(objects, cutter, mode=None, solver=None,
+    doc="布尔运算：差集（默认）/ 交集 / 并集；求解器精确（默认）/ 快速",
+    examples=('布尔 墙 窗洞', '找物体 "墙*" | 布尔.交集.快速.隐藏切割物体 窗洞'))
+def modifier_boolean(objects, cutter, difference=False, intersect=False,
+                     union=False, exact=False, fast=False,
                      apply=False, hide=False):  # noqa: A002
+    op_mode = _boolean_choice("modifier.boolean", "mode", (
+        ("DIFFERENCE", difference, "差集"),
+        ("INTERSECT", intersect, "交集"),
+        ("UNION", union, "并集")), "DIFFERENCE")
+    solver_mode = _boolean_choice("modifier.boolean", "solver", (
+        ("EXACT", exact, "精确"), ("FAST", fast, "快速")), "EXACT")
     obs = _bl.resolve_objects(objects)
     cut = _bl.resolve_object(cutter)
-    op_mode = "DIFFERENCE"
-    if mode:
-        key = str(mode).strip()
-        op_mode = _BOOL_MODES.get(key) or _BOOL_MODES.get(key.lower())
-        if op_mode is None:
-            raise OpError("blender_error", detail=f"不认识的布尔方式：{mode}")
     out = []
     for ob in obs:
         if ob.name == cut.name:
@@ -280,11 +777,11 @@ def modifier_boolean(objects, cutter, mode=None, solver=None,
             raise OpError("blender_error", detail="建不出布尔修改器")
         mod.object = cut
         mod.operation = op_mode
-        if solver is not None:
-            try:
-                mod.solver = str(solver).upper()
-            except Exception:  # noqa: BLE001
-                pass
+        solver_value = _boolean_solver_value(mod, solver_mode)
+        try:
+            mod.solver = solver_value
+        except Exception as exc:  # noqa: BLE001
+            raise OpError("blender_error", detail=f"boolean solver: {exc}") from exc
         if apply:
             modifier_apply(ob.name, mod.name)
         out.append(dict(_bl.obj_info(ob), modifier=mod.name, cutter=cut.name,

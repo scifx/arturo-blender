@@ -33,6 +33,7 @@ TYPE_TO_ART = {
     "vec2": ":block",
     "ints": ":block :integer",
     "numbers": ":block :integer :floating",
+    "positions": ":block",
     "color": ":block :string",
     "block": ":block",
     "dict": ":dictionary",
@@ -53,6 +54,7 @@ TYPE_TO_ART_OPT = {
     "vec2": ":block",
     "ints": ":block",
     "numbers": ":block",
+    "positions": ":block",
     "color": ":block :string",
     "block": ":block",
     "dict": ":dictionary",
@@ -78,6 +80,7 @@ class Param:
     default: Any = _MISSING
     doc: str = ""
     nullable: bool = False
+    choices: tuple[str, ...] = ()
 
     @property
     def required(self) -> bool:
@@ -90,15 +93,18 @@ class Param:
         return t
 
 
-def A(name: str, type: str = "any", doc: str = "", nullable: bool = False) -> Param:
+def A(name: str, type: str = "any", doc: str = "", nullable: bool = False,
+      *, choices: tuple[str, ...] = ()) -> Param:
     """必填位置参数；nullable=True 表示「位置上必须写，但可以写 null」"""
     return Param(name=name, type=type, doc=doc, nullable=nullable,
-                 default=None if nullable else _MISSING)
+                 default=None if nullable else _MISSING, choices=tuple(choices))
 
 
-def O(name: str, type: str = "any", default: Any = None, doc: str = "") -> Param:
+def O(name: str, type: str = "any", default: Any = None, doc: str = "",
+      *, choices: tuple[str, ...] = ()) -> Param:
     """可选属性参数"""
-    return Param(name=name, type=type, default=default, doc=doc)
+    return Param(name=name, type=type, default=default, doc=doc,
+                 choices=tuple(choices))
 
 
 @dataclass
@@ -111,6 +117,8 @@ class Op:
     doc: str = ""
     examples: list[str] = field(default_factory=list)
     main_thread: bool = True
+    attributes_before_last: bool = False
+    attributes_at_start: bool = False
 
     @property
     def domain(self) -> str:
@@ -147,6 +155,8 @@ def op(
     doc: str = "",
     examples: Iterable[str] = (),
     main_thread: bool = True,
+    attributes_before_last: bool = False,
+    attributes_at_start: bool = False,
 ):
     """把一个 Python 函数登记为 Arturo 可调用的操作。"""
 
@@ -162,6 +172,8 @@ def op(
             doc=doc or (fn.__doc__ or "").strip().splitlines()[0] if fn.__doc__ else doc,
             examples=list(examples),
             main_thread=main_thread,
+            attributes_before_last=attributes_before_last,
+            attributes_at_start=attributes_at_start,
         )
         return fn
 
@@ -203,6 +215,8 @@ def coerce(value: Any, ptype: str, pname: str, op_id: str) -> Any:
         return None
     if ptype in ("vec3", "vec2", "color", "ints", "numbers"):
         value = fuse_signs(value)
+    elif ptype == "positions":
+        value = _fuse_nested_signs(value)
     try:
         if ptype in ("number",):
             if _is_num(value):
@@ -251,6 +265,9 @@ def coerce(value: Any, ptype: str, pname: str, op_id: str) -> Any:
                 if ptype == "ints":
                     return [int(v) for v in value]
                 return [float(v) for v in value]
+        elif ptype == "positions":
+            if isinstance(value, (list, tuple)):
+                return list(value)
         elif ptype == "block":
             if isinstance(value, (list, tuple)):
                 return list(value)
@@ -284,6 +301,15 @@ def _coerce_color(value: Any) -> tuple:
             vals.append(1.0)
         return tuple(vals)
     raise ValueError(value)
+
+
+def _fuse_nested_signs(value: Any) -> Any:
+    """Recursively repair negative numbers in a coordinate list."""
+    if not isinstance(value, (list, tuple)):
+        return value
+    if all(not isinstance(item, (list, tuple)) for item in value):
+        return fuse_signs(value)
+    return [_fuse_nested_signs(item) for item in value]
 
 
 def _typename(v: Any) -> str:
@@ -339,12 +365,17 @@ def describe(op_id: str) -> dict:
         "id": o.id,
         "domain": o.domain,
         "doc": o.doc,
-        "args": [{"name": p.name, "type": p.type, "doc": p.doc} for p in o.args],
+        "args": [{"name": p.name, "type": p.type, "doc": p.doc,
+                  **({"choices": list(p.choices)} if p.choices else {})}
+                 for p in o.args],
         "opts": [
-            {"name": p.name, "type": p.type, "doc": p.doc, "default": p.default}
+            {"name": p.name, "type": p.type, "doc": p.doc, "default": p.default,
+             **({"choices": list(p.choices)} if p.choices else {})}
             for p in o.opts
         ],
         "returns": o.returns,
+        "attributes_before_last": o.attributes_before_last,
+        "attributes_at_start": o.attributes_at_start,
     }
 
 

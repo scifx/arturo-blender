@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""把注册表里的 95 个 op 和事件词，注册成 **pyart 的原生 Arturo 词**。
+"""把注册表中的可见操作词与事件词，注册成 **pyart 的原生 Arturo 词**。
 
 这是「词层」——  解释器和 Blender 之间唯一的接缝：
 
@@ -167,11 +167,19 @@ def register_ops(interp, locale: str, invoke) -> int:
             arity = 1
             ph = vocab.param_word(locale, op_id, "placeholder")
             param_types[ph] = ["any"]
+        def option_description(param):
+            text = vocab.param_doc(locale, op_id, param.name) or param.doc
+            if param.choices:
+                label = {"zh-Hans": "可用值：", "pt-BR": "Valores permitidos: "}.get(
+                    locale, "Allowed values: ")
+                text = text.rstrip() + " " + label + " / ".join(param.choices)
+            return text
+
         doc = {
             "description": vocab.op_doc(locale, op_id) or op.doc,
             "options": [{"name": optmap[o.name],
                          "types": o.art_type().split(),
-                         "description": vocab.param_doc(locale, op_id, o.name) or o.doc}
+                         "description": option_description(o)}
                         for o in op.opts],
             "returns": op.art_returns().split(),
         }
@@ -208,55 +216,113 @@ def count_untranslated(locale: str) -> int:
 
 
 def register_events(interp, locale: str, runtime) -> int:
-    """事件词：当 / 取消监听 / 发出事件 / 监听。
-
-    直接接到 `core/events.py` 的 `EventBus` 上。
-    """
+    """注册事件、取消侦听、触发事件、监听事件四个插件自有事件词。"""
     from arturo import values as V  # noqa: PLC0415
     from arturo.builtins import attr  # noqa: PLC0415
 
     from .events import HANDLER_MAP, VIRTUAL_EVENTS  # noqa: PLC0415
 
     pack = vocab.load(locale)
-    # 词汇包里是「规范名 -> 本地名」，用户写的是本地名，这里要反过来查。
+    # 词汇包里是「规范名 -> 本地名」；事件字典也作为 info 元数据公开。
     ev_map = pack.get("events") or {}
-    ev_names = {ev_map.get(canon, canon): canon
-                for canon in set(HANDLER_MAP) | set(VIRTUAL_EVENTS)}
+    canonical_events = sorted(set(HANDLER_MAP) | set(VIRTUAL_EVENTS))
+    event_dictionary = V.Dictionary({
+        name: V.String(ev_map.get(name, name)) for name in canonical_events
+    })
+    ev_names = {ev_map.get(canon, canon): canon for canon in canonical_events}
     rw = lambda k: vocab.runtime_word(locale, k)  # noqa: E731
+    runtime_docs = pack.get("runtimeDocs") or {}
     interval_opt = (pack.get("runtime") or {}).get("interval_opt", "interval")
+    default_args = {
+        "on": [("event_arg", "string"), ("handler_arg", "block")],
+        "off": [("event_arg", "string")],
+        "emit": [("event_arg", "string"), ("data_arg", "any")],
+        "listen": [("seconds_arg", "number")],
+    }
+    default_returns = {"on": "string", "off": "string",
+                       "emit": "integer", "listen": "dict"}
+    default_interval = [{"key": "interval_opt", "type": "number",
+                         "doc": "Timer interval in seconds."}]
 
     def canon_event(name: str) -> str:
         """本地事件名 → 规范名；表里没有的当作用户自定义事件，原样用。"""
         return ev_names.get(name, name)
+
+    def runtime_args(key: str) -> list[dict]:
+        spec = runtime_docs.get(key) or {}
+        declared = spec.get("args")
+        if declared:
+            return declared
+        return [{"key": name, "type": kind} for name, kind in default_args[key]]
+
+    def runtime_options(key: str) -> list[dict]:
+        spec = runtime_docs.get(key) or {}
+        declared = spec.get("opts")
+        if declared:
+            return declared
+        return default_interval if key == "on" else []
+
+    def make_doc(key: str) -> dict:
+        spec = runtime_docs.get(key) or {}
+        options = [{
+            "name": rw(option["key"]),
+            "types": [":" + option.get("type", "logical")],
+            "description": option.get("doc", ""),
+        } for option in runtime_options(key)]
+        doc = {
+            "description": spec.get("doc", ""),
+            "options": options,
+            "returns": [":" + spec.get("returns", default_returns[key])],
+            "example": list(spec.get("examples", [])),
+        }
+        if key == "on":
+            doc["event_dictionary"] = event_dictionary
+        return doc
+
+    def make_params(key: str) -> dict:
+        return {
+            rw(arg["key"]): [":" + arg["type"]]
+            for arg in runtime_args(key)
+        }
+
+    def make_options(key: str) -> list[str]:
+        return [rw(option["key"]) for option in runtime_options(key)]
+
+    def register(key: str, fn) -> None:
+        params = make_params(key)
+        options = make_options(key)
+        interp.library.register(
+            rw(key), len(params), fn, attrs=options, param_types=params,
+            doc=make_doc(key))
 
     def w_on(ev, args):
         name = V.to_string(args[0])
         handler = args[1]
         got = attr(ev, interval_opt, None)
         every = float(to_py(got)) if got is not None and got.kind != "null" else 1.0
-        runtime.subscribe(canon_event(name), every)
-        runtime.handlers[canon_event(name)] = handler
+        canonical = canon_event(name)
+        runtime.subscribe(canonical, every)
+        runtime.handlers[canonical] = handler
         return V.String(name)
 
     def w_off(ev, args):
         name = V.to_string(args[0])
         runtime.unsubscribe(canon_event(name))
-        runtime.handlers.pop(canon_event(name), None)
         return V.String(name)
 
     def w_emit(ev, args):
         name = V.to_string(args[0])
         data = to_py(args[1]) if len(args) > 1 else {}
-        return to_art(runtime.emit(canon_event(name), data or {}))
+        return to_art(runtime.emit(canon_event(name), data))
 
     def w_listen(ev, args):
         seconds = float(to_py(args[0]))
         return to_art(runtime.listen(seconds, interp))
 
-    interp.library.register(rw("on"), 2, w_on, attrs=[interval_opt])
-    interp.library.register(rw("off"), 1, w_off)
-    interp.library.register(rw("emit"), 2, w_emit)
-    interp.library.register(rw("listen"), 1, w_listen)
+    register("on", w_on)
+    register("off", w_off)
+    register("emit", w_emit)
+    register("listen", w_listen)
     return 4
 
 

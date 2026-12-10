@@ -4,12 +4,14 @@
 一句话怎么解释、例子长什么样，都在这里一行一行定下来。
 
 ```bash
-python3 tools/authoring/zh.py addon/arturo_blender/vocab/zh-Hans.json   # 95 词
-python3 tools/authoring/en.py addon/arturo_blender/vocab/en.json        # 95 词
-python3 tools/authoring/pt.py addon/arturo_blender/vocab/pt-BR.json     #  9 词（故意只翻一部分）
+python3 tools/authoring/zh.py addon/arturo_blender/vocab/zh-Hans.json   # 122 个 op 词条
+python3 tools/authoring/en.py addon/arturo_blender/vocab/en.json        # 122 个 op 词条
+python3 tools/authoring/pt.py addon/arturo_blender/vocab/pt-BR.json     # 16 个葡语翻译（其余回退到规范名）
 ```
 
 三个脚本都是**幂等**的：直接跑一遍，产出和仓库里的 JSON 完全一致。
+中文运行期事件词的名称与签名/说明在 `zh.py` 的 `runtime` / `runtimeDocs` 中维护；
+`tools/gen_docs.py` 会据此生成事件词典和事件名映射表，不要直接改生成文件。
 改完务必过一遍体检和测试：
 
 ```bash
@@ -226,7 +228,7 @@ zh-Hans 先行，其余语言没有标准库也不影响原子层。
 ## 另外两条硬规矩
 
 1. **别和 Arturo 内置词撞名。** `check_vocab.py` 会拿**随包解释器自己的符号表**
-   （622 个内置词 + 常量）对一遍 —— 英文包里 `inspect` / `rename` / `rotate`
+   （580 个内置词 + 常量）对一遍 —— 英文包里 `inspect` / `rename` / `rotate`
    就是这么被迫改成 `objectInfo` / `renameObject` / `rotateObject` 的。
 2. **`header` 可省。** 它只是词表文件自己的说明性抬头，不影响运行。
 

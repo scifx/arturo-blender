@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """arturo-blender —— 用 Arturo 编排 Blender
 
-把 Blender 常用的 Python 接口（建模、点线面编辑、修改器、材质、动画、渲染、
+把 Blender 常用的 Python 接口（建模、点 / 边 / 面编辑、修改器、材质、动画、渲染、
 事件触发）开放成**标准 Arturo 的词**，让专业人员用自己的母语编排工作流程，
 而不必先学 Python。
 
@@ -23,11 +23,11 @@
 bl_info = {
     "name": "Arturo for Blender (Arturo 工作流编排)",
     "author": "arturo-blender",
-    "version": (0, 4, 10),
+    "version": (0, 4, 13),
     # CI 实测的最低版本就是 4.5 LTS；别声明没验过的下限。
     "blender": (4, 5, 0),
     "location": "文本编辑器 > 文本 ▸ 运行 Arturo 脚本 (Ctrl+Alt+P)；侧栏(N) > Arturo",
-    "description": "用标准 Arturo 脚本编排建模 / 点线面 / 修改器 / 材质 / 动画 / 渲染 / 事件",
+    "description": "用标准 Arturo 脚本编排建模 / 点 / 边 / 面 / 修改器 / 材质 / 动画 / 渲染 / 事件",
     "category": "Development",
     "doc_url": "https://github.com/scifx/arturo-blender",
     "tracker_url": "https://github.com/scifx/arturo-blender/issues",

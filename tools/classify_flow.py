@@ -47,9 +47,7 @@ INTERFACES = {
     "mesh.join": "物体数组或网格载荷字典数组 → 单物体",
     "mesh.separate": "单物体 → 物体数组",
     "mesh.toLevel": "选区层级：点 / 边 / 面 / 元素 / 物体",
-    "mesh.setVertex": "物体 + 点编号/坐标 → 更新物体",
-    "mesh.setEdge": "物体 + 边编号/中点 → 更新物体",
-    "mesh.setFace": "物体 + 面编号/中心 → 更新物体",
+    "mesh.move": "物体 + 层级选区/目标坐标或位移 → 更新物体",
 }
 
 _ELEMENT_IDS = {
@@ -154,7 +152,7 @@ def main() -> int:
     object_rows = [r for r in rows if r[2] == "物体数组流"]
     print(f"  {len(object_rows)} 个 op 返回物体集合；单物体输出由 N=1 形状保留。")
     print("  典型来源：object.find / collection.objects / scene.objects / mesh.separate")
-    print("  典型去向：object.move / object.rotate / object.scale / mesh.bisect")
+    print("  典型去向：mesh.move / mesh.rotate / mesh.scale / mesh.bisect")
 
     print("\n【三】两族流的转换接口词")
     for op_id, note in INTERFACES.items():

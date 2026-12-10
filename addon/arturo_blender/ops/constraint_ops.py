@@ -14,6 +14,18 @@ from __future__ import annotations
 from ..core.registry import A, O, OpError, op
 from . import _bl
 
+# Blender 5.3 Constraint.type enum identifiers. The host Blender version is
+# authoritative; releases can add or remove identifiers.
+CONSTRAINT_TYPES = (
+    "CAMERA_SOLVER", "FOLLOW_TRACK", "OBJECT_SOLVER", "COPY_LOCATION",
+    "COPY_ROTATION", "COPY_SCALE", "COPY_TRANSFORMS", "LIMIT_DISTANCE",
+    "LIMIT_LOCATION", "LIMIT_ROTATION", "LIMIT_SCALE", "MAINTAIN_VOLUME",
+    "TRANSFORM", "TRANSFORM_CACHE", "CLAMP_TO", "DAMPED_TRACK", "IK",
+    "LOCKED_TRACK", "SPLINE_IK", "STRETCH_TO", "TRACK_TO", "ACTION",
+    "ARMATURE", "CHILD_OF", "FLOOR", "FOLLOW_PATH", "GEOMETRY_ATTRIBUTE",
+    "PIVOT", "SHRINKWRAP",
+)
+
 #: 常用约束的顺手写法 —— 全大写的规范名当然也照收
 ALIASES = {
     "copylocation": "COPY_LOCATION", "copyrotation": "COPY_ROTATION",
@@ -47,7 +59,9 @@ def _info(ob, con) -> dict:
 
 @op("constraint.add",
     args=(A("objects", "objects", "一个或一批物体"),
-          A("type", "string", "约束类型，如 TRACK_TO / COPY_LOCATION")),
+          A("type", "string",
+            "Blender 约束类型枚举标识符（版本可能不同）；常用短写也可用",
+            choices=CONSTRAINT_TYPES)),
     opts=(O("target", "object", None, "目标物体（没有目标的约束不用写）"),
           O("influence", "number", None, "影响力 0–1"),
           O("name", "string", None, "约束名称")),
@@ -91,7 +105,9 @@ def constraint_list(objects):
 
 
 @op("constraint.clear", args=(A("objects", "objects", "一个或一批物体"),),
-    opts=(O("type", "string", None, "只清某一种类型"),),
+    opts=(O("type", "string", None,
+            "只清某一种 Blender 约束类型；枚举随 Blender 版本变化",
+            choices=CONSTRAINT_TYPES),),
     returns="any", doc="清掉物体身上的约束",
     examples=("清约束 柱子", '清约束.类型: "TRACK_TO" 柱子'))
 def constraint_clear(objects, type=None):  # noqa: A002

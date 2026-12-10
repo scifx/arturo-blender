@@ -60,6 +60,64 @@ def faces(name: str) -> int:
     return len(ob.data.polygons) if ob and ob.data else -1
 
 
+def key_value(name: str, path: str, frame: int):
+    ob = bpy.data.objects.get(name)
+    if ob is None:
+        return None
+    for curve in _bl.action_fcurves(ob):
+        if curve.data_path == path:
+            for point in curve.keyframe_points:
+                if abs(float(point.co[0]) - frame) < 1e-4:
+                    return float(point.co[1])
+    return None
+
+
+def _prepare_live_face_selection() -> None:
+    """制造一个与插件缓存不同的真实 Edit Mode 面选区。"""
+    active = bpy.context.object
+    if active is not None and getattr(active, "mode", "OBJECT") != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(40.0, 0.0, 0.0))
+    ob = bpy.context.object
+    ob.name = "LiveFaceSelectionProbe"
+
+    # Arturo 缓存故意留一个旧编号；只读查询应该以 Blender 当前 BMesh 为准。
+    _bl.set_selection(ob.name, "faces", [5])
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.context.tool_settings.mesh_select_mode = (False, False, True)
+    bpy.ops.mesh.select_all(action="DESELECT")
+
+    import bmesh  # noqa: PLC0415
+    bm = bmesh.from_edit_mesh(ob.data)
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    expected = {1, 4}
+    for face in bm.faces:
+        face.select_set(face.index in expected)
+    bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+    print("  ✓ seeded Blender Edit Mode faces [1, 4] with stale Arturo cache [5]",
+          flush=True)
+
+
+def _cleanup_live_face_selection() -> None:
+    name = "LiveFaceSelectionProbe"
+    ob = bpy.data.objects.get(name)
+    if ob is not None:
+        if getattr(ob, "mode", "OBJECT") != "OBJECT":
+            bpy.context.view_layer.objects.active = ob
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.data.objects.remove(ob, do_unlink=True)
+    _bl.clear_selection(name)
+
+
+def _live_face_extrude_params() -> dict:
+    selected = invoke("object.selected",
+                      {"objects": "LiveFaceSelectionProbe"}, {"faces": True})
+    if selected.get("indices") != [1, 4]:
+        raise AssertionError(f"unexpected live selection payload: {selected}")
+    return {"objects": selected, "offset": 0.5}
+
+
 def _check_mesh_loft_rejects_invalid_inputs() -> None:
     """放样参数错误要早报错，不能把畸形/非有限坐标送进 Blender 网格。"""
     cases = [
@@ -83,6 +141,126 @@ def _check_mesh_loft_rejects_invalid_inputs() -> None:
         raise AssertionError("invalid mesh.loft inputs created an object")
     print("  ✓ mesh.loft rejects unequal rings, non-3D points, and non-finite coordinates",
           flush=True)
+
+
+def _check_mirror_axis_switches() -> None:
+    """.x/.y/.z 各自映射 Blender 轴，组合也能设置，平面坐标原样落到辅助 Empty。"""
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(20, 0, 0))
+    target = bpy.context.object
+    target.name = "MirrorAxesProbe"
+    helpers = []
+    helper_names = []
+    try:
+        for axis, expected in (("x", [True, False, False]),
+                               ("y", [False, True, False]),
+                               ("z", [False, False, True])):
+            result = invoke("modifier.mirror",
+                            {"objects": target.name, "position": [1, 2, 3]},
+                            {axis: True, "name": f"Mirror-{axis}"})
+            mod = target.modifiers[result["modifier"]]
+            if list(mod.use_axis) != expected:
+                raise AssertionError(f".{axis}: axes={list(mod.use_axis)}")
+            if tuple(mod.mirror_object.location) != (1.0, 2.0, 3.0):
+                raise AssertionError(f".{axis}: point={tuple(mod.mirror_object.location)}")
+            if not mod.mirror_object.hide_get():
+                raise AssertionError(f".{axis}: helper Empty is visible")
+            helpers.append(mod.mirror_object)
+            helper_names.append(mod.mirror_object.name)
+            if axis == "x":
+                bpy.context.view_layer.update()
+                evaluated = target.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                mesh = evaluated.to_mesh()
+                try:
+                    world_x = [(evaluated.matrix_world @ vert.co).x
+                               for vert in mesh.vertices]
+                finally:
+                    evaluated.to_mesh_clear()
+                if not world_x or min(world_x) > -18.0:
+                    raise AssertionError(f".x plane at x=1 did not reflect geometry: {world_x}")
+
+        result = invoke("modifier.mirror",
+                        {"objects": target.name, "position": [4, 5, 6]},
+                        {"x": True, "z": True, "name": "Mirror-xz"})
+        mod = target.modifiers[result["modifier"]]
+        if list(mod.use_axis) != [True, False, True]:
+            raise AssertionError(f".x .z: axes={list(mod.use_axis)}")
+        helpers.append(mod.mirror_object)
+        helper_names.append(mod.mirror_object.name)
+
+        result = invoke("modifier.mirror",
+                        {"objects": target.name, "position": [0, 0, 0]},
+                        {"name": "Mirror-default"})
+        mod = target.modifiers[result["modifier"]]
+        if list(mod.use_axis) != [True, False, False]:
+            raise AssertionError(f"default axis: {list(mod.use_axis)}")
+        helpers.append(mod.mirror_object)
+        helper_names.append(mod.mirror_object.name)
+
+        removable_helper_name = helpers[-1].name
+        invoke("modifier.remove", {"object": target.name, "name": "Mirror-default"}, {})
+        if bpy.data.objects.get(removable_helper_name) is not None:
+            raise AssertionError("modifier.remove left its hidden mirror helper behind")
+
+        apply_mod = target.modifiers["Mirror-xz"]
+        apply_helper_name = apply_mod.mirror_object.name
+        invoke("modifier.apply", {"object": target.name}, {"name": "Mirror-xz"})
+        if bpy.data.objects.get(apply_helper_name) is not None:
+            raise AssertionError("modifier.apply left its hidden mirror helper behind")
+
+        invoke("mesh.delete", {"objects": target.name}, {})
+        target = None
+        if any(bpy.data.objects.get(name) is not None for name in helper_names):
+            raise AssertionError("mesh.delete left unused mirror helpers behind")
+    finally:
+        target_name = "MirrorAxesProbe"
+        leftover_target = bpy.data.objects.get(target_name)
+        if leftover_target is not None:
+            bpy.data.objects.remove(leftover_target, do_unlink=True)
+        for helper_name in helper_names:
+            leftover = bpy.data.objects.get(helper_name)
+            if leftover is not None:
+                bpy.data.objects.remove(leftover, do_unlink=True)
+    print("  ✓ modifier.mirror maps .x/.y/.z, supports combined axes, and uses world plane coordinates",
+          flush=True)
+
+
+def _check_switch_flags_reject_conflicts() -> None:
+    """所有有限模式的互斥开关都拒绝同时启用两个选项。"""
+    cases = [
+        ("mesh.selectAll", {"objects": "Pad"}, {"verts": True, "faces": True}),
+        ("mesh.move", {"objects": "Pad", "position": [0, 0, 1]},
+         {"verts": True, "faces": True}),
+        ("mesh.scale", {"objects": "Pad", "factor": [2, 2, 2]},
+         {"verts": True, "elements": True}),
+        ("mesh.toLevel", {"objects": "Pad"},
+         {"targetEdges": True, "targetFaces": True}),
+        ("mesh.toLevel", {"objects": "Pad"},
+         {"targetFaces": True, "sourceEdges": True, "sourceVerts": True}),
+        ("mesh.shade", {"objects": "Pad"}, {"smooth": True, "flat": True}),
+        ("object.origin", {"objects": "Box", "position": None},
+         {"mass": True, "cursor": True}),
+        ("object.select", {"objects": "Box"}, {"add": True, "remove": True}),
+        ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"},
+         {"difference": True, "union": True}),
+        ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"},
+         {"exact": True, "fast": True}),
+    ]
+    for op_id, params, opts in cases:
+        try:
+            invoke(op_id, params, opts)
+        except OpError as exc:
+            if exc.code != "bad_type":
+                raise AssertionError(f"{op_id}: expected bad_type, got {exc.code}") from exc
+        else:
+            raise AssertionError(f"{op_id} accepted conflicting mode switches")
+    try:
+        invoke("mesh.delete", {"objects": "Pad"}, {"notAnOption": True})
+    except OpError as exc:
+        if exc.code != "unknown_option":
+            raise AssertionError("mesh.delete must reject unknown options") from exc
+    else:
+        raise AssertionError("mesh.delete accepted an unknown option")
+    print("  ✓ layer switches reject conflicts; mesh.shade and mesh.delete validation works", flush=True)
 
 
 BASE: dict = {}   # 夹具创建时记下的原始量，用来验「平移不改尺寸」
@@ -147,10 +325,36 @@ def _join_parent_batch_params() -> dict:
     return {"child": list(names), "parent": "JoinRoot"}
 
 
+def _modifier_apply_first_opts() -> dict:
+    name = mods("Rod")[0]
+    BASE["modifier_apply_first"] = name
+    return {"name": name}
+
+
 def _capture_join_world() -> None:
     bpy.context.view_layer.update()
     for name in ("JoinA", "JoinB"):
         BASE[f"{name}_world"] = tuple(bpy.data.objects[name].matrix_world.translation)
+
+
+def _snapshot_transform_probe() -> None:
+    BASE["transform_probe_before_rotate"] = [
+        tuple(vertex.co) for vertex in bpy.data.objects["TransformProbe"].data.vertices
+    ]
+
+
+def _prepare_parent_space_move() -> None:
+    """转动 FreshParent，并记录 FreshChild 的世界 / 局部 +X 落点。"""
+    parent = bpy.data.objects["FreshParent"]
+    child = bpy.data.objects["FreshChild"]
+    parent.rotation_euler[2] = math.radians(90)
+    bpy.context.view_layer.update()
+    start = child.matrix_world.translation.copy()
+    world_step = tuple(start[i] + (1.0, 0.0, 0.0)[i] for i in range(3))
+    local_x = child.matrix_world.to_quaternion() @ Vector((1.0, 0.0, 0.0))
+    local_step = tuple(world_step[i] + local_x[i] for i in range(3))
+    BASE["world_space_move_expected"] = world_step
+    BASE["local_space_move_expected"] = local_step
 
 
 def _join_data_params() -> dict:
@@ -175,6 +379,162 @@ def _bevel_weighted(name: str) -> int:
     me = bpy.data.objects[name].data
     layer = me.attributes.get("bevel_weight_edge")
     return 0 if layer is None else sum(1 for d in layer.data if d.value > 0.5)
+
+
+def _set_bevel_edge_selection(name: str, indices: list[int]) -> None:
+    ob = bpy.data.objects[name]
+    _bl.set_selection(name, "edges", indices)
+    _bl.sync_selection_flags(ob)
+
+
+def _set_component_selection(name: str, kind: str, indices: list[int]) -> None:
+    ob = bpy.data.objects[name]
+    _bl.set_selection(name, kind, indices)
+    _bl.sync_selection_flags(ob)
+
+
+def _prepare_ring_select_probe() -> None:
+    """Create a 4×4 quad grid with stable vertex, edge and face indices."""
+    name = "RingSelectProbe"
+    old = bpy.data.objects.get(name)
+    if old is not None:
+        bpy.data.objects.remove(old, do_unlink=True)
+    verts = [(-2 + x, -2 + y, 0.0) for y in range(5) for x in range(5)]
+    faces = []
+    for y in range(4):
+        for x in range(4):
+            a = y * 5 + x
+            faces.append((a, a + 1, a + 6, a + 5))
+    me = bpy.data.meshes.new(name + "Mesh")
+    me.from_pydata(verts, [], faces)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    _bl.clear_selection(name)
+
+
+def _check_ring_select_validation() -> None:
+    """Reject empty/disconnected seeds and conflicting selection modes."""
+    name = "RingSelectProbe"
+    cases = [
+        ({"object": name, "indices": []}, {"edges": True}, "indices"),
+        ({"object": name, "indices": [0, 24]}, {"verts": True}, "indices"),
+        ({"object": name, "indices": [0, 15]}, {"faces": True}, "indices"),
+        ({"object": name, "indices": [5, 6]},
+         {"verts": True, "edges": True}, "selectionKind"),
+    ]
+    for op_id in ("mesh.selectRing", "mesh.selectLoop"):
+        for params, options, expected_param in cases:
+            try:
+                invoke(op_id, params, options)
+            except OpError as exc:
+                if exc.code != "bad_type" or exc.ctx.get("param") != expected_param:
+                    FAIL.append((f"{op_id} validation",
+                                 f"expected bad_type for {expected_param}, got {exc.code}: {exc.ctx}"))
+                else:
+                    PASS.append(f"{op_id} validation {expected_param}")
+            else:
+                FAIL.append((f"{op_id} validation",
+                             f"invalid input was accepted: {params} / {options}"))
+        if bpy.data.objects[name].mode != "OBJECT":
+            FAIL.append((f"{op_id} validation", "failed operation left the mesh in Edit Mode"))
+
+
+def _cleanup_ring_select_probe() -> None:
+    ob = bpy.data.objects.get("RingSelectProbe")
+    if ob is not None:
+        bpy.data.objects.remove(ob, do_unlink=True)
+    _bl.clear_selection("RingSelectProbe")
+
+
+def _prepare_bevel_component_probe() -> None:
+    for name, location, kind, indices in (
+            ("BevVertScalar", (70, 0, 0), "verts", [0, 1]),
+            ("BevFaceScalar", (73, 0, 0), "faces", [0, 1]),
+            ("BevVertArray", (76, 0, 0), "verts", [2, 0, 1]),
+            # Opposite faces permit different per-face values without a shared edge.
+            ("BevFaceArray", (79, 0, 0), "faces", [2, 0]),
+            ("BevFaceConflict", (82, 0, 0), "faces", [1, 0])):
+        bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+        ob = bpy.context.object
+        ob.name = name
+        _set_component_selection(name, kind, indices)
+
+
+def _check_bevel_face_array_conflict() -> None:
+    """Different widths on a shared selected-face edge are ambiguous, fail atomically."""
+    name = "BevFaceConflict"
+    before = (len(bpy.data.objects[name].data.vertices),
+              len(bpy.data.objects[name].data.edges), faces(name), mods(name))
+    try:
+        invoke("modifier.bevel",
+               {"objects": name, "width": [0.05, 0.1], "segments": [1, 2]},
+               {"faces": True})
+    except OpError as exc:
+        if exc.code == "bad_type" and exc.ctx.get("param") == "width":
+            PASS.append("modifier.bevel shared-face-edge validation")
+        else:
+            FAIL.append(("modifier.bevel shared-face-edge validation",
+                         f"unexpected error: {exc.code} {exc.ctx}"))
+    else:
+        FAIL.append(("modifier.bevel shared-face-edge validation",
+                     "different values on a shared face edge were accepted"))
+    after = (len(bpy.data.objects[name].data.vertices),
+             len(bpy.data.objects[name].data.edges), faces(name), mods(name))
+    if after != before:
+        FAIL.append(("modifier.bevel shared-face-edge validation",
+                     f"invalid input mutated the mesh/modifiers: {before} -> {after}"))
+
+
+def _prepare_bevel_array_probe() -> None:
+    for name, location, indices in (
+            ("BevArray", (50, 0, 0), [11, 8, 10, 9]),
+            ("BevWidthArray", (55, 0, 0), [9, 8]),
+            ("BevSegmentsArray", (60, 0, 0), [9, 8])):
+        bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+        ob = bpy.context.object
+        ob.name = name
+        # Deliberately reverse selection input: arrays align to ascending edge IDs.
+        _set_bevel_edge_selection(ob.name, indices)
+
+
+def _check_bevel_array_validation() -> None:
+    """逐边数组长度必须和当前边选区一致，且 .边 只能是开关。"""
+    name = "BevArray"
+    before_faces = faces(name)
+    before_modifiers = mods(name)
+    checks = [
+        ({"objects": name, "width": [0.1, 0.2], "segments": [1, 2, 3, 4]},
+         {"edges": True}, "width"),
+        ({"objects": name, "width": [0.1, 0.2, 0.3, 0.4],
+          "segments": [1, 2, 3, 4]}, {}, "width"),
+        ({"objects": name, "width": 0.1, "segments": [1, 2]},
+         {"edges": True}, "segments"),
+        ({"objects": name, "width": 0.1, "segments": 2},
+         {"edges": [8, 9, 10, 11]}, "edges"),
+    ]
+    for params, options, param in checks:
+        try:
+            invoke("modifier.bevel", params, options)
+        except OpError as exc:
+            if exc.code != "bad_type" or exc.ctx.get("param") != param:
+                FAIL.append(("modifier.bevel validation",
+                             f"expected bad_type for {param}, got {exc.code}: {exc.ctx}"))
+            else:
+                PASS.append(f"modifier.bevel validation {param}")
+        else:
+            FAIL.append(("modifier.bevel validation",
+                         f"invalid {param} input was accepted"))
+    if faces(name) != before_faces or mods(name) != before_modifiers:
+        FAIL.append(("modifier.bevel validation", "invalid inputs mutated the mesh or modifier stack"))
+
+
+def _cleanup_bevel_array_probe() -> None:
+    for name in ("BevArray", "BevWidthArray", "BevSegmentsArray"):
+        ob = bpy.data.objects.get(name)
+        if ob is not None:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        _bl.clear_selection(name)
 
 
 def _aligned_with_big_face(row) -> bool:
@@ -315,8 +675,22 @@ CASES: list[tuple] = [
      {"name": "Cone", "segments": 12}, lambda r: has("Cone")),
     ("mesh.torus", {"major": 1.0, "minor": 0.25, "location": [3, 3, 0]},
      {"name": "Ring", "segments": 16, "rings": 8}, lambda r: has("Ring")),
+    ("mesh.text", {"text": "验收文字", "size": 1.25, "location": [1, 2, 3]}, {},
+     lambda r: isinstance(r, dict) and has(r.get("name", ""))
+     and bpy.data.objects[r["name"]].type == "FONT"
+     and bpy.data.objects[r["name"]].data.body == "验收文字"
+     and abs(bpy.data.objects[r["name"]].data.size - 1.25) < 1e-6
+     and list(bpy.data.objects[r["name"]].location) == [1.0, 2.0, 3.0]),
     ("mesh.grid", {"size": 4, "segments": 4, "location": [0, -4, 0]},
      {"name": "Pad"}, lambda r: has("Pad") and faces("Pad") == 16),
+    ("mesh.cube", {"size": 2, "location": [20, 20, 0]},
+     {"name": "TransformProbe"}, lambda r: has("TransformProbe")),
+    ("mesh.cube", {"size": 2, "location": [22, 20, 0]},
+     {"name": "ExtrudeVertProbe"}, lambda r: has("ExtrudeVertProbe")),
+    ("mesh.cube", {"size": 2, "location": [24, 20, 0]},
+     {"name": "ExtrudeEdgeProbe"}, lambda r: has("ExtrudeEdgeProbe")),
+    ("mesh.cube", {"size": 2, "location": [26, 20, 0]},
+     {"name": "DeleteProbe"}, lambda r: has("DeleteProbe")),
     ("mesh.plane", {"size": 2, "location": [-3, -4, 0]}, {"name": "Slab"},
      lambda r: has("Slab")),
     ("mesh.circle", {"radius": 1, "location": [3, -4, 0]},
@@ -325,6 +699,12 @@ CASES: list[tuple] = [
      {"verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
       "faces": [[0, 1, 2, 3]], "location": [6, 0, 0]},
      {"name": "Quad"}, lambda r: has("Quad") and faces("Quad") == 1),
+    ("mesh.fromData",
+     {"verts": [[0, 0, 0], [0, -1, 0], [1, 0, 0]],
+      "faces": [[0, 1, 2]], "location": [12, 0, 0]},
+     {"name": "NegativeData"},
+     lambda r: has("NegativeData")
+     and tuple(bpy.data.objects["NegativeData"].data.vertices[1].co) == (0.0, -1.0, 0.0)),
     ("mesh.loft",
      {"sections": [[[-1, -1, 0], [-1, 1, 0], [1, 1, 0], [1, -1, 0]],
                     [[-0.5, -0.5, 2], [-0.5, 0.5, 2],
@@ -347,75 +727,235 @@ CASES: list[tuple] = [
     ("mesh.vertex", {"object": "Box", "index": 0}, {}, lambda r: "position" in r or "co" in r),
     ("mesh.face", {"object": "Box", "index": 0}, {}, lambda r: bool(r)),
     # ---------------------------------------------------------- 着色
-    ("mesh.smooth", {"object": "Ball"}, {},
+    ("mesh.shade", {"objects": "Ball"}, {},
      lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
-    ("mesh.flat", {"object": "Ball"}, {},
+    ("mesh.shade", {"objects": "Ball"}, {"flat": True},
      lambda r: not any(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
+    ("mesh.selectIndices", {"object": "Ball", "indices": [0]},
+     {"faces": True}, None),
+    ("mesh.shade", {"objects": "Ball"}, {"face": True},
+     lambda r: bpy.data.objects["Ball"].data.polygons[0].use_smooth
+     and not any(p.use_smooth for p in list(bpy.data.objects["Ball"].data.polygons)[1:])),
+    ("mesh.shade", {"objects": "Ball"}, {"smooth": True},
+     lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
     ("mesh.recalcNormals", {"object": "Quad"}, {"inside": False}, None),
     # ---------------------------------------------------------- 选择
-    ("mesh.selectAll", {"object": "Pad"}, {"kind": "faces"},
+    ("mesh.selectAll", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("count") == 16),
-    ("mesh.selectNone", {"object": "Pad"}, {"kind": "faces"},
+    ("mesh.selectAll", {"objects": "Pad"}, {"faces": True, "cancel": True},
      lambda r: r.get("count") == 0),
-    ("mesh.selectInvert", {"object": "Pad"}, {"kind": "faces"},
+    ("mesh.selectInvert", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("count") == 16),
     ("mesh.selectIndices", {"object": "Pad", "indices": [0, 1, 2]},
-     {"kind": "faces"}, lambda r: r.get("count") == 3),
+     {"faces": True}, lambda r: r.get("count") == 3),
+    ("object.selected", {"objects": "Pad"}, {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("indices") == [0, 1, 2]),
+    (None, _prepare_live_face_selection, None, None),
+    ("object.selected", {"objects": "LiveFaceSelectionProbe"}, {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 2
+     and r.get("indices") == [1, 4]),
+    ("object.selected", {"objects": None}, {"faces": True},
+     lambda rows: any(r.get("name") == "LiveFaceSelectionProbe"
+                      and r.get("count") == 2 and r.get("indices") == [1, 4]
+                      for r in rows)),
+    ("mesh.extrude", _live_face_extrude_params, {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("extruded") == 2
+     and r.get("addedFaces", 0) > 0 and len(r.get("indices", [])) == 2),
+    (None, _cleanup_live_face_selection, None, None),
     ("mesh.selectFacing", {"object": "Box", "direction": [0, 0, 1]},
      {"tolerance": 30}, lambda r: r.get("count") == 1),
     ("mesh.selectBoxVerts", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
     ("mesh.selectBoxFaces", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
-    ("mesh.selected", {"object": "Pad"}, {"kind": "faces"},
+    ("mesh.selected", {"object": "Pad"}, {},
      lambda r: isinstance(r.get("indices", r.get("selected")), list)),
-    # ---------------------------------------------------------- 点线面编辑
+    ("mesh.selectAll", {"objects": "Pad"}, {},
+     lambda r: r.get("kind") == "object" and r.get("count") == 1
+     and bpy.data.objects["Pad"].select_get()),
+    ("mesh.selectInvert", {"objects": "Pad"}, {},
+     lambda r: r.get("kind") == "object" and r.get("count") == 0
+     and not bpy.data.objects["Pad"].select_get()),
+    ("mesh.selectAll", {"objects": "Pad"}, {"cancel": True},
+     lambda r: r.get("kind") == "object" and not bpy.data.objects["Pad"].select_get()),
+    # Native edge-ring and edge-loop selection in vertex, edge and face modes.
+    # The same two horizontal edge seeds must diverge: ring = parallel rows;
+    # loop = continue along the seed edge flow.
+    (None, _prepare_ring_select_probe, None, None),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+     {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 10
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
+     == [0, 1, 5, 6, 10, 11, 15, 16, 20, 21]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 10, 11]},
+     {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 16
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
+     == [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 21]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [3, 6]},
+     {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 10
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
+     == [1, 3, 4, 6, 15, 17, 24, 26, 33, 35]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+     {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
+     == [4, 5, 6, 7]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 9]},
+     {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 7
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
+     == [1, 4, 5, 6, 7, 9, 13]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+     {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 10
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
+     == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+     {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 5
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
+     == [4, 6, 17, 26, 35]),
+    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 5},
+     {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
+     == [1, 5, 9, 13]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+     {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 5
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
+     == [5, 6, 7, 8, 9]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [3, 6]},
+     {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
+     == [3, 6, 9, 12]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+     {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
+     == [4, 5, 6, 7]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+     {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 5
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
+     == [1, 6, 11, 16, 21]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+     {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
+     == [3, 6, 9, 12]),
+    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 5},
+     {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 4
+     and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
+     == [1, 5, 9, 13]),
+    (None, _check_ring_select_validation, None, None),
+    (None, _cleanup_ring_select_probe, None, None),
+    # ---------------------------------------------------------- 点 / 边 / 面编辑
     ("mesh.extrude", {"objects": "Box", "offset": 0.5}, {"keepSelection": True},
      lambda r: faces("Box") > 6),
     ("mesh.inset", {"objects": "Box", "thickness": 0.1}, {"keepSelection": True},
      lambda r: faces("Box") > 9),
     ("mesh.subdivide", {"object": "Box", "cuts": 1}, {"all": True},
      lambda r: faces("Box") > 20),
-    ("mesh.move", {"object": "Box", "offset": [0, 0, 0.2]}, {}, None),
-    ("mesh.scale", {"object": "Box", "factor": [1.1, 1.1, 1.0]}, {}, None),
-    ("mesh.rotate", {"object": "Box", "angle": 15.0}, {"axis": [0, 0, 1]}, None),
+    ("mesh.selectIndices", {"object": "ExtrudeVertProbe", "indices": [0]},
+     {"verts": True}, None),
+    ("mesh.extrude", {"objects": "ExtrudeVertProbe", "offset": 0.5},
+     {"verts": True},
+     lambda r: len(bpy.data.objects["ExtrudeVertProbe"].data.vertices) > 8
+     and len(bpy.data.objects["ExtrudeVertProbe"].data.edges) > 12),
+    ("mesh.selectIndices", {"object": "ExtrudeEdgeProbe", "indices": [0]},
+     {"edges": True}, None),
+    ("mesh.extrude", {"objects": "ExtrudeEdgeProbe", "offset": 0.5},
+     {"edges": True},
+     lambda r: len(bpy.data.objects["ExtrudeEdgeProbe"].data.vertices) > 8
+     and faces("ExtrudeEdgeProbe") > 6),
+    ("mesh.move", {"objects": "Box", "position": [0, 0, 0.2]},
+     {"increment": True}, None),
+    ("mesh.scale", {"objects": "Box", "factor": [1.1, 1.1, 1.0]}, {}, None),
+    ("mesh.rotate", {"objects": "Box", "rotation": [0, 0, 15]},
+     {"increment": True}, None),
+    ("mesh.selectAll", {"objects": "TransformProbe"}, {"verts": True},
+     lambda r: r.get("count") == 8),
+    ("mesh.scale", {"objects": "TransformProbe", "factor": [2, 1, 1]},
+     {"verts": True, "increment": True, "local": True},
+     lambda r: abs((max(v.co.x for v in bpy.data.objects["TransformProbe"].data.vertices)
+                    - min(v.co.x for v in bpy.data.objects["TransformProbe"].data.vertices))
+                   - 4.0) < 1e-5),
+    ("mesh.selectAll", {"objects": "TransformProbe"}, {"elements": True},
+     lambda r: r.get("count") == 1),
+    ("object.selected", {"objects": "TransformProbe"}, {"elements": True},
+     lambda r: r.get("kind") == "elements" and r.get("indices") == [0]),
+    (None, _snapshot_transform_probe, None, None),
+    ("mesh.rotate", {"objects": "TransformProbe", "rotation": [0, 0, 90]},
+     {"elements": True, "increment": True, "local": True},
+     lambda r: any(any(abs(v.co[i] - BASE["transform_probe_before_rotate"][j][i]) > 1e-4
+                       for i in range(3))
+                   for j, v in enumerate(bpy.data.objects["TransformProbe"].data.vertices))),
     ("mesh.addVertex", {"object": "Quad", "position": [0.5, 0.5, 1]}, {},
      lambda r: len(bpy.data.objects["Quad"].data.vertices) == 5),
     ("mesh.addEdge", {"object": "Quad", "indices": [0, 4]}, {}, None),
     ("mesh.addFace", {"object": "Quad", "indices": [0, 1, 4]}, {},
      lambda r: faces("Quad") == 2),
-    ("mesh.setVertex", {"object": "Quad", "index": 4, "position": [0.5, 0.5, 1.2]},
-     {"relative": False},
+    ("mesh.selectIndices", {"object": "Quad", "indices": [4]}, {"verts": True}, None),
+    ("mesh.move", {"objects": "Quad", "position": [0.5, 0.5, 1.2]},
+     {"verts": True, "absolute": True, "local": True},
      lambda r: abs(bpy.data.objects["Quad"].data.vertices[4].co[2] - 1.2) < 1e-5),
     ("mesh.merge", {"object": "Quad"}, {"distance": 0.001}, None),
-    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"kind": "faces"}, None),
-    ("mesh.delete", {"object": "Ring"}, {"kind": "faces"},
+    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"faces": True}, None),
+    ("mesh.delete", {"objects": "Ring"}, {"faces": True},
      lambda r: faces("Ring") < 128),
+    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"edges": True}, None),
+    ("mesh.delete", {"objects": "Ring"}, {"edges": True},
+     lambda r: len(bpy.data.objects["Ring"].data.edges) < 256),
+    ("mesh.selectIndices", {"object": "DeleteProbe", "indices": [0]},
+     {"verts": True}, None),
+    ("mesh.delete", {"objects": "DeleteProbe"}, {"verts": True},
+     lambda r: r.get("deleted") == 1
+     and len(bpy.data.objects["DeleteProbe"].data.vertices) < 8),
+    ("mesh.selectAll", {"objects": "DeleteProbe"}, {"elements": True},
+     lambda r: r.get("count") == 1),
+    ("mesh.delete", {"objects": "DeleteProbe"}, {"elements": True},
+     lambda r: r.get("deleted") == 1
+     and len(bpy.data.objects["DeleteProbe"].data.vertices) == 0),
     # ---------------------------------------------------------- 物体
-    ("object.get", {"object": "Box"}, {}, lambda r: r.get("name") == "Box"),
+    ("object.selected", {"objects": "Box"}, {}, lambda r: r.get("name") == "Box"),
     ("object.rename", {"objects": "Cone", "name": "Spike"}, {},
      lambda r: has("Spike") and not has("Cone")),
-    ("object.moveTo", {"object": "Spike", "location": [0, 3, 0.5]}, {},
+    ("mesh.move", {"objects": "Spike", "position": [0, 3, 0.5]}, {"absolute": True},
      lambda r: abs(bpy.data.objects["Spike"].location[2] - 0.5) < 1e-5),
-    ("object.move", {"objects": "Spike", "offset": [0, 0, 0.1]}, {},
+    ("mesh.move", {"objects": "Spike", "position": [0, 0, 0.1]}, {},
      lambda r: abs(bpy.data.objects["Spike"].location[2] - 0.6) < 1e-5),
-    ("object.rotate", {"objects": "Spike", "rotation": [0, 0, 30]}, {"relative": True},
+    ("mesh.move", {"objects": "Spike", "position": [0, 0, 0.1]}, {"increment": True},
+     lambda r: abs(bpy.data.objects["Spike"].location[2] - 0.7) < 1e-5),
+    ("mesh.rotate", {"objects": "Spike", "rotation": [0, 0, 30]}, {"increment": True},
      lambda r: bpy.data.objects["Spike"].rotation_euler[2] > 0.5),
     # 输入是度，读回来也必须是度。曾经读回来的是弧度，
     # 于是「取出角度再转回去」这种最自然的写法会得到垃圾。
-    ("object.rotate", {"objects": "Spike", "rotation": [90, 0, 0]}, {"relative": False},
+    ("mesh.rotate", {"objects": "Spike", "rotation": [90, 0, 0]}, {},
      lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
-    ("object.get", {"object": "Spike"}, {},
+    ("object.selected", {"objects": "Spike"}, {},
      lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
-    ("object.scale", {"objects": "Spike", "factor": [1, 1, 1.2]}, {"relative": False},
+    ("mesh.scale", {"objects": "Spike", "factor": [1, 1, 1.2]}, {},
      lambda r: abs(bpy.data.objects["Spike"].scale[2] - 1.2) < 1e-5),
     ("object.duplicate", {"object": "Spike", "location": [1, 3, 0]},
      {"name": "Spike-copy", "linked": False}, lambda r: has("Spike-copy")),
     ("object.parent", {"child": "Spike-copy", "parent": "Box"}, {"keepTransform": True},
      lambda r: bpy.data.objects["Spike-copy"].parent is bpy.data.objects["Box"]),
-    ("object.select", {"objects": "Box"}, {"mode": "set", "active": True},
-     lambda r: bpy.context.view_layer.objects.active is bpy.data.objects["Box"]),
-    ("object.delete", {"objects": "Slab"}, {}, lambda r: not has("Slab")),
+    ("object.select", {"objects": "Box"}, {},
+     lambda r: bpy.context.view_layer.objects.active is bpy.data.objects["Box"]
+     and bpy.data.objects["Box"].select_get() and not bpy.data.objects["Ball"].select_get()),
+    ("object.select", {"objects": "Ball"}, {"add": True},
+     lambda r: bpy.data.objects["Box"].select_get() and bpy.data.objects["Ball"].select_get()),
+    ("object.select", {"objects": "Box"}, {"remove": True},
+     lambda r: not bpy.data.objects["Box"].select_get()
+     and bpy.data.objects["Ball"].select_get()),
+    ("object.select", {"objects": "Box"}, {"replace": True},
+     lambda r: bpy.data.objects["Box"].select_get() and not bpy.data.objects["Ball"].select_get()),
+    ("mesh.delete", {"objects": "Slab"}, {}, lambda r: not has("Slab")),
     # ---------------------------------------------------------- 集合
     ("collection.create", {"name": "道具"}, {},
      lambda r: bpy.data.collections.get("道具") is not None),
@@ -426,7 +966,14 @@ CASES: list[tuple] = [
     ("modifier.solidify", {"objects": "Rod", "thickness": 0.05}, {}, None),
     ("modifier.bevel", {"objects": "Rod", "width": 0.02, "segments": 2}, {}, None),
     ("modifier.array", {"objects": "Rod", "count": 3, "offset": [1, 0, 0]}, {}, None),
-    ("modifier.mirror", {"objects": "Rod", "axis": "x"}, {}, lambda r: len(mods("Rod")) == 5),
+    ("modifier.mirror", {"objects": "Rod", "position": [0, 0, 0]}, {"x": True},
+     lambda r: len(mods("Rod")) == 5
+     and list(bpy.data.objects["Rod"].modifiers[-1].use_axis) == [True, False, False]
+     and bpy.data.objects["Rod"].modifiers[-1].mirror_object is not None
+     and tuple(bpy.data.objects["Rod"].modifiers[-1].mirror_object.location)
+     == (0.0, 0.0, 0.0)
+     and bpy.data.objects["Rod"].modifiers[-1].mirror_object.hide_get()),
+    (None, _check_mirror_axis_switches, None, None),
     ("modifier.add", {"objects": "Rod", "type": "TRIANGULATE", "settings": {}},
      {"name": "三角化"}, lambda r: "三角化" in mods("Rod")),
     ("modifier.list", {"object": "Rod"}, {}, lambda r: len(r) == 6),
@@ -437,12 +984,15 @@ CASES: list[tuple] = [
      lambda r: mods("Rod")[0] == "Bevel"),
     ("modifier.remove", {"object": "Rod", "name": "Array"}, {},
      lambda r: "Array" not in mods("Rod")),
-    ("modifier.apply", lambda: {"object": "Rod", "name": mods("Rod")[0]}, {},
-     lambda r: len(mods("Rod")) == 4),
+    ("modifier.apply", {"object": "Rod"}, _modifier_apply_first_opts,
+     lambda r: r["applied"] == [BASE["modifier_apply_first"]]
+     and BASE["modifier_apply_first"] not in mods("Rod") and len(mods("Rod")) == 4),
+    ("modifier.apply", {"object": "Rod"}, {},
+     lambda r: len(r["applied"]) == 4 and not mods("Rod")),
     # ------------------------------------------------- 批量查找 / 可见性
     ("object.find", {"pattern": "R*"}, {"type": "MESH"},
      lambda r: isinstance(r, list) and any(o["name"] == "Rod" for o in r)),
-    ("object.selected", {}, {}, lambda r: isinstance(r, list)),
+    ("object.selected", {"objects": None}, {}, lambda r: isinstance(r, list)),
     ("collection.objects", {"collection": "道具"}, {"recursive": False},
      lambda r: isinstance(r, list) and len(r) >= 1),
     ("object.hide", {"objects": "Ring"}, {"render": True, "select": True},
@@ -452,14 +1002,19 @@ CASES: list[tuple] = [
     # ------------------------------------------------- 网格选择（新增两种）
     ("mesh.selectByArea", {"object": "Pad"}, {"min": 0.0, "max": 99.0},
      lambda r: isinstance(r, dict)),
-    ("mesh.toLevel", {"objects": "Pad", "level": "边"}, {"source": "faces"},
+    ("mesh.toLevel", {"objects": "Pad"},
+     {"targetEdges": True},
      lambda r: r["kind"] == "edges" and r["count"] > 0),
-    ("mesh.toLevel", {"objects": "Pad", "level": "点"}, {"source": "edges"},
+    ("mesh.toLevel", {"objects": "Pad"},
+     {"targetEdges": True, "sourceFaces": True},
+     lambda r: r["kind"] == "edges" and r["count"] > 0),
+    ("mesh.toLevel", {"objects": "Pad"},
+     {"targetVerts": True, "sourceEdges": True},
      lambda r: r["kind"] == "verts" and r["count"] > 0),
-    ("mesh.toLevel", {"objects": "Pad", "level": "面"}, {"source": "verts",
-                                                        "whole": True},
+    ("mesh.toLevel", {"objects": "Pad"},
+     {"targetFaces": True, "sourceVerts": True, "whole": True},
      lambda r: r["kind"] == "faces"),
-    ("mesh.toLevel", {"objects": "Pad", "level": "物体"}, {},
+    ("mesh.toLevel", {"objects": "Pad"}, {"targetObject": True},
      lambda r: r["kind"] == "object" and r["name"] == "Pad"),
     ("mesh.selectLinked", {"object": "Pad"}, {},
      lambda r: isinstance(r, dict)),
@@ -496,9 +1051,19 @@ CASES: list[tuple] = [
     ("rigidbody.clear", {"objects": ["Box", "Ball"]}, {},
      lambda r: bpy.data.objects["Box"].rigid_body is None),
     # ------------------------------------------------- 布尔
+    ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"}, {"hide": True},
+     lambda r: r["mode"] == "DIFFERENCE"
+     and bpy.data.objects["Rod"].modifiers[r["modifier"]].solver == "EXACT"
+     and bpy.data.objects["Disc"].hide_render),
     ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"},
-     {"mode": "差集", "hide": True},
-     lambda r: any("布尔" in m for m in mods("Rod"))),
+     {"union": True, "fast": True},
+     lambda r: r["mode"] == "UNION"
+     and bpy.data.objects["Rod"].modifiers[r["modifier"]].solver in {"FAST", "FLOAT"}),
+    ("modifier.boolean", {"objects": "Rod", "cutter": "Disc"},
+     {"intersect": True, "exact": True},
+     lambda r: r["mode"] == "INTERSECT"
+     and bpy.data.objects["Rod"].modifiers[r["modifier"]].solver == "EXACT"),
+    (None, _check_switch_flags_reject_conflicts, None, None),
     # ---------------------------------------------------------- 材质
     ("material.create", {"name": "钢", "color": "#8899AA"},
      {"metallic": 0.9, "roughness": 0.3},
@@ -529,9 +1094,31 @@ CASES: list[tuple] = [
     ("anim.range", {"start": 1, "end": 24}, {"fps": 25},
      lambda r: bpy.context.scene.frame_end == 24),
     ("anim.frame", {"frame": 5}, {}, lambda r: bpy.context.scene.frame_current == 5),
+    ("anim.keyVisibility", {"frame": 12, "objects": "Ring", "visible": "开"},
+     {"viewport": True},
+     lambda r: r.get("visible") is True and r.get("frame") == 12
+     and bpy.context.scene.frame_current == 5
+     and key_value("Ring", "hide_viewport", 12) == 0.0),
+    ("anim.keyVisibility", {"frame": 13, "objects": "Ring", "visible": "关"},
+     {"render": True},
+     lambda r: r.get("visible") is False and r.get("frame") == 13
+     and key_value("Ring", "hide_render", 13) == 1.0),
+    ("anim.keyVisibility", {"frame": 14, "objects": "Box", "visible": False},
+     {"viewport": True, "render": True},
+     lambda r: r.get("frame") == 14
+     and r.get("keyed") == ["hide_viewport", "hide_render"]
+     and key_value("Box", "hide_viewport", 14) == 1.0
+     and key_value("Box", "hide_render", 14) == 1.0),
+    ("anim.keyVisibility", {"frame": 15, "objects": ["Ball", "Spike"], "visible": True}, {},
+     lambda r: isinstance(r, list) and len(r) == 2
+     and all(item.get("frame") == 15 and item.get("keyed") == ["hide_viewport"]
+             for item in r)
+     and key_value("Ball", "hide_viewport", 15) == 0.0
+     and key_value("Spike", "hide_viewport", 15) == 0.0),
     ("anim.keyLocation", {"object": "Ball", "frame": 1, "location": [3, 0, 1]}, {}, None),
     ("anim.keyLocation", {"object": "Ball", "frame": 24, "location": [3, 0, 3]}, {},
-     lambda r: len(_bl.action_fcurves(bpy.data.objects["Ball"])) == 3),
+     lambda r: len([fc for fc in _bl.action_fcurves(bpy.data.objects["Ball"])
+                    if fc.data_path == "location"]) == 3),
     ("anim.keyRotation", {"object": "Ball", "frame": 12, "rotation": [0, 0, 180]}, {}, None),
     ("anim.keyScale", {"object": "Ball", "frame": 12, "scale": [1, 1, 2]}, {}, None),
     ("anim.key", {"object": "Ball", "frame": 6, "path": "hide_viewport", "value": False},
@@ -594,12 +1181,24 @@ CASES: list[tuple] = [
      {"name": "FreshChild"}, lambda r: has("FreshChild")),
     ("object.parent", {"child": "FreshChild", "parent": "FreshParent"},
      {"keepTransform": True}, lambda r: r.get("parent") == "FreshParent"),
-    ("object.move", {"objects": "FreshParent", "offset": [0, 2, 0]}, {},
-     lambda r: abs(r["location"][1] - 50.0) < 1e-5),
-    ("object.get", {"object": "FreshChild"}, {},
+    ("mesh.move", {"objects": "FreshParent", "position": [0, 2, 0]},
+     {"increment": True}, lambda r: abs(r["location"][1] - 50.0) < 1e-5),
+    ("object.selected", {"objects": "FreshChild"}, {},
      lambda r: r.get("parent") == "FreshParent"
      and all(abs(r["worldLocation"][i] - expected) < 1e-5
              for i, expected in enumerate((41.0, 50.0, 1.0)))),
+    (None, _prepare_parent_space_move, None, None),
+    # 默认世界坐标与 .local 都在父子层级下核对世界落点。
+    ("mesh.move", {"objects": "FreshChild", "position": [1, 0, 0]},
+     {"increment": True},
+     lambda r: all(abs(r["worldLocation"][i]
+                       - BASE["world_space_move_expected"][i]) < 1e-4
+                   for i in range(3))),
+    ("mesh.move", {"objects": "FreshChild", "position": [1, 0, 0]},
+     {"increment": True, "local": True},
+     lambda r: all(abs(r["worldLocation"][i]
+                       - BASE["local_space_move_expected"][i]) < 1e-4
+                   for i in range(3))),
     # 平面切割和环切必须是两条不同路径；这里核对立方体的手算数值。
     ("mesh.bisect", {"objects": "Bisect", "point": [0, 0, 0]},
      {"normal": [0, 0, 1]},
@@ -612,7 +1211,7 @@ CASES: list[tuple] = [
     ("mesh.unsubdivide", {"objects": "Unsub", "level": 1}, {},
      lambda r: r["removed"] > 0 and faces("Unsub") < 64),
     # 真环切：选圆柱侧壁的一条轴向种子边，BMesh 沿八张四边面插入两圈。
-    ("mesh.selectIndices", _loop_seed_params, {"kind": "edges"},
+    ("mesh.selectIndices", _loop_seed_params, {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 1),
     ("mesh.loopCut", {"object": "Loop"}, {"cuts": 2},
      lambda r: r.get("ringEdges") == 8 and r.get("cuts") == 2
@@ -627,9 +1226,10 @@ CASES: list[tuple] = [
                      for i in range(3)) for x in r)),
     ("object.parent", {"child": [], "parent": "JoinRoot"},
      {"keepTransform": True}, lambda r: r == []),
-    ("object.move", {"objects": "JoinRoot", "offset": [1, 0, 0]}, {},
+    ("mesh.move", {"objects": "JoinRoot", "position": [1, 0, 0]},
+     {"increment": True},
      lambda r: abs(r["location"][0] - 11.0) < 1e-5),
-    ("object.rotate", {"objects": "JoinRoot", "rotation": [0, 0, 30]}, {},
+    ("mesh.rotate", {"objects": "JoinRoot", "rotation": [0, 0, 30]}, {},
      lambda r: abs(r["rotation"][2] - 30.0) < 1e-5),
     (None, _capture_join_world, None, None),
     # 字典流里的点数组真的参与合并；B 件故意抬一个顶点 0.25。
@@ -652,25 +1252,28 @@ CASES: list[tuple] = [
      and all(abs(_mesh_world_center("Part_002")[i] - expected) < 1e-4
              for i, expected in enumerate((BASE["JoinB_world"][0],
                                            BASE["JoinB_world"][1], 0.03125)))),
-    # ----------------------------------------------- 点线面：成批读写
-    # 成批写：一次给 3 个编号 + 1 个坐标 → 3 个点都该挪到位，
-    # 并且返回的是 3 行而不是 1 行（单个/成批的形状必须分得清）。
-    # 改东西的词交出**物体**，流才能继续；改动本身去网格里核对
-    ("mesh.setVertex", {"object": "Grid", "index": [0, 1, 2],
-                        "position": [0, 0, 5]}, {},
+    # ----------------------------------------------- 点 / 边 / 面：成批读写
+    # 成批移动：一次选中 3 个点并给一个目标坐标，三点都应到达同一位置。
+    ("mesh.selectIndices", {"object": "Grid", "indices": [0, 1, 2]},
+     {"verts": True}, None),
+    ("mesh.move", {"objects": "Grid", "position": [0, 0, 5]},
+     {"verts": True, "absolute": True, "local": True},
      lambda r: r["name"] == "Grid" and all(
          abs(bpy.data.objects["Grid"].data.vertices[i].co.z - 5.0) < 1e-6
          for i in (0, 1, 2))),
-    # 交出的物体字典必须能直接喂给下一个节点（resolve_object 收得下）
-    ("mesh.setVertex", {"object": "Grid", "index": 0,
-                        "position": [0, 0, 1]}, {},
+    # 移动仍交出物体字典，可直接接入后续节点；绝对目标复用同一入口。
+    ("mesh.selectIndices", {"object": "Grid", "indices": [0]},
+     {"verts": True}, None),
+    ("mesh.move", {"objects": "Grid", "position": [0, 0, 1]},
+     {"verts": True, "absolute": True, "local": True},
      lambda r: _bl.resolve_object(r).name == "Grid"
      and abs(bpy.data.objects["Grid"].data.vertices[0].co.z - 1.0) < 1e-6),
-    # 相对偏移 + null（= 全部点）：每个点都该在**自己原来**的高度上 +2，
+    # 默认增量 + null（= 全部点）：每个点都该在**自己原来**的高度上 +2，
     # 而不是被拍平到同一个高度（只数行数的断言抓不住这个）
     (None, snap_grid_z, None, None),
-    ("mesh.setVertex", {"object": "Grid", "index": None,
-                        "position": [0, 0, 2]}, {"relative": True},
+    ("mesh.selectAll", {"objects": "Grid"}, {"verts": True}, None),
+    ("mesh.move", {"objects": "Grid", "position": [0, 0, 2]},
+     {"verts": True, "local": True},
      lambda r: r["name"] == "Grid" and all(
          abs(v.co.z - (BASE["gridz"][i] + 2.0)) < 1e-5
          for i, v in enumerate(bpy.data.objects["Grid"].data.vertices))),
@@ -687,13 +1290,17 @@ CASES: list[tuple] = [
      lambda r: isinstance(r, list)
      and len(r) == len(bpy.data.objects["Probe"].data.edges)),
     # 按中点挪边：边长不能变（是平移，不是拉伸）
-    ("mesh.setEdge", {"object": "Probe", "index": 0, "position": [0, 0, 0.5]},
-     {"relative": True},
+    ("mesh.selectIndices", {"object": "Probe", "indices": [0]},
+     {"edges": True}, None),
+    ("mesh.move", {"objects": "Probe", "position": [0, 0, 0.5]},
+     {"edges": True, "increment": True, "local": True},
      lambda r: r["name"] == "Probe"
      and abs(_edge_len("Probe", 0) - BASE["edge_len0"]) < 1e-5),
     # 按中心挪面：面积不能变
-    ("mesh.setFace", {"object": "ProbeF", "index": 0, "position": [0, 0, 0.3]},
-     {"relative": True},
+    ("mesh.selectIndices", {"object": "ProbeF", "indices": [0]},
+     {"faces": True}, None),
+    ("mesh.move", {"objects": "ProbeF", "position": [0, 0, 0.3]},
+     {"faces": True, "increment": True, "local": True},
      lambda r: r["name"] == "ProbeF"
      and abs(bpy.data.objects["ProbeF"].data.polygons[0].area
              - BASE["face_area0"]) < 1e-5),
@@ -713,36 +1320,128 @@ CASES: list[tuple] = [
          for v in bpy.data.objects["NormTest"].data.vertices)),
     # ----------------------------------------------- 物体中点
     # 把原点挪到几何中心后，原点必须落在包围盒中心附近，而不是还在老地方
-    ("object.origin", {"objects": "Off"}, {"mode": "几何中心"},
+    ("object.origin", {"objects": "Off", "position": None}, {},
      lambda r: abs(r["origin"][0] - 5.0) < 0.01),
-    ("object.origin", {"objects": "Off"}, {"position": [0, 0, 0]},
+    ("object.origin", {"objects": "Off", "position": [0, 0, 0]}, {},
      lambda r: all(abs(c) < 1e-6 for c in r["origin"])),
-    # ----------------------------------------------- 平移的坐标系
+    # Direct position wins; origin-mode switches are ignored in this form.
+    ("object.origin", {"objects": "Off", "position": [0, 0, 0]},
+     {"mass": True, "cursor": True},
+     lambda r: all(abs(c) < 1e-6 for c in r["origin"])),
+    ("object.origin", {"objects": "Off", "position": None}, {"mass": True},
+     lambda r: abs(r["origin"][0] - 5.0) < 0.01),
+    ("object.origin", {"objects": "Off", "position": None}, {"cursor": True},
+     lambda r: all(abs(c) < 1e-6 for c in r["origin"])),
+    ("object.origin", {"objects": "Off", "position": None}, {"volume": True},
+     lambda r: abs(r["origin"][0] - 5.0) < 0.01),
+    # ----------------------------------------------- 移动的坐标系
     # 绕 Z 转 90° 后沿「局部 +X」走 1，世界里应该是 +Y 方向
-    ("object.move", {"objects": "Turned", "offset": [1, 0, 0]},
-     {"space": "局部"},
+    ("mesh.move", {"objects": "Turned", "position": [1, 0, 0]},
+     {"increment": True, "local": True},
      lambda r: abs(bpy.data.objects["Turned"].location[1] - 1.0) < 1e-4
      and abs(bpy.data.objects["Turned"].location[0]) < 1e-4),
     # 「刚转完就按局部方向挪」—— matrix_world 这时还是旧的，
     # 不强制刷依赖图就会按没转之前的朝向走。两条必须紧挨着。
-    ("object.rotate", {"objects": "Turned2", "rotation": [0, 0, 90]}, {}, None),
-    ("object.move", {"objects": "Turned2", "offset": [1, 0, 0]}, {"space": "局部"},
+    ("mesh.rotate", {"objects": "Turned2", "rotation": [0, 0, 90]}, {}, None),
+    ("mesh.move", {"objects": "Turned2", "position": [1, 0, 0]},
+     {"increment": True, "local": True},
      lambda r: abs(bpy.data.objects["Turned2"].location[1] - 1.0) < 1e-4),
     # 顶点法线必须按面积加权
     ("mesh.vertex", {"object": "Weighted", "index": 0}, {},
      lambda r: _aligned_with_big_face(r)),
-    # 不给坐标系 = 世界，行为跟以前一模一样
-    ("object.move", {"objects": "Turned", "offset": [1, 0, 0]}, {},
+    # 默认世界方向，位移不随物体朝向旋转
+    ("mesh.move", {"objects": "Turned", "position": [1, 0, 0]},
+     {"increment": True},
      lambda r: abs(bpy.data.objects["Turned"].location[0] - 1.0) < 1e-4),
     # ----------------------------------------------- 局部倒角
-    # 只倒 3 条边，产生的面必须远少于整个物体都倒
+    # `.边` 是纯开关：只倒当前选中的边；再换一次选区，旧权重必须清掉。
+    (None, lambda: _set_bevel_edge_selection("BevA", [0, 1, 2]), None, None),
     ("modifier.bevel", {"objects": "BevA", "width": 0.1, "segments": 2},
-     {"edges": [0, 1, 2]},
+     {"edges": True},
      lambda r: _eval_faces("BevA") < _eval_faces("BevB")),
-    # 再倒一次、换一条边：旧权重必须先清零，否则上一轮那 3 条还留着
+    (None, lambda: _set_bevel_edge_selection("BevA", [5]), None, None),
     ("modifier.bevel", {"objects": "BevA", "width": 0.1, "segments": 2},
-     {"edges": [5]},
-     lambda r: _bevel_weighted("BevA") == 1),
+     {"edges": True}, lambda r: _bevel_weighted("BevA") == 1),
+    # .顶点 / .面 同样是无值开关，标量用权重限制的非破坏修改器。
+    (None, _prepare_bevel_component_probe, None, None),
+    ("modifier.bevel", {"objects": "BevVertScalar", "width": 0.1, "segments": 2},
+     {"verts": True},
+     lambda r: _mod_of("BevVertScalar").affect == "VERTICES"
+     and _mod_of("BevVertScalar").limit_method == "WEIGHT"
+     and _mod_of("BevVertScalar").vertex_weight == "bevel_weight_vert"
+     and sum(1 for d in bpy.data.objects["BevVertScalar"].data.attributes[
+         "bevel_weight_vert"].data if d.value > 0.5) == 2
+     and _eval_faces("BevVertScalar") > 6),
+    ("modifier.bevel", {"objects": "BevFaceScalar", "width": 0.1, "segments": 2},
+     {"faces": True},
+     lambda r: _mod_of("BevFaceScalar").affect == "EDGES"
+     and _mod_of("BevFaceScalar").limit_method == "WEIGHT"
+     and _mod_of("BevFaceScalar").edge_weight == "bevel_weight_edge"
+     and _bevel_weighted("BevFaceScalar") == 7
+     and _eval_faces("BevFaceScalar") > 6),
+    # 数组按点 / 面编号升序逐项配对，直接写入网格而非创建修改器。
+    ("modifier.bevel",
+     {"objects": "BevVertArray", "width": [0.05, 0.1, 0.15],
+      "segments": [1, 2, 3]},
+     {"verts": True},
+     lambda r: r.get("applied") is True and r.get("modifier") is None
+     and r.get("selectionKind") == "verts"
+     and r.get("bevels") == [
+         {"vertex": 0, "width": 0.05, "segments": 1, "applied": True},
+         {"vertex": 1, "width": 0.1, "segments": 2, "applied": True},
+         {"vertex": 2, "width": 0.15, "segments": 3, "applied": True}]
+     and len(bpy.data.objects["BevVertArray"].data.polygons) > 6
+     and not mods("BevVertArray")
+     and bpy.data.objects["BevVertArray"].data.attributes.get(
+         "__arturo_bevel_source_vertex") is None),
+    ("modifier.bevel",
+     {"objects": "BevFaceArray", "width": [0.05, 0.1], "segments": [1, 2]},
+     {"faces": True},
+     lambda r: r.get("applied") is True and r.get("modifier") is None
+     and r.get("selectionKind") == "faces"
+     and [(row["face"], row["width"], row["segments"])
+          for row in r.get("bevels", [])] == [(0, 0.05, 1), (2, 0.1, 2)]
+     and all(len(row["edges"]) == 4 for row in r.get("bevels", []))
+     and len(bpy.data.objects["BevFaceArray"].data.polygons) > 6
+     and not mods("BevFaceArray")
+     and bpy.data.objects["BevFaceArray"].data.attributes.get(
+         "__arturo_bevel_source_edge") is None),
+    (None, _check_bevel_face_array_conflict, None, None),
+    # 数组按边号升序逐项配对宽度与段数；这种逐边模式直接写入网格。
+    (None, _prepare_bevel_array_probe, None, None),
+    (None, _check_bevel_array_validation, None, None),
+    ("modifier.bevel",
+     {"objects": "BevWidthArray", "width": [0.05, 0.08], "segments": 2},
+     {"edges": True},
+     lambda r: r.get("applied") is True and r.get("modifier") is None
+     and r.get("bevels") == [
+         {"edge": 8, "width": 0.05, "segments": 2, "applied": True},
+         {"edge": 9, "width": 0.08, "segments": 2, "applied": True}]
+     and faces("BevWidthArray") > 6 and not mods("BevWidthArray")),
+    ("modifier.bevel",
+     {"objects": "BevSegmentsArray", "width": 0.07, "segments": [1, 3]},
+     {"edges": True},
+     lambda r: r.get("applied") is True and r.get("modifier") is None
+     and r.get("bevels") == [
+         {"edge": 8, "width": 0.07, "segments": 1, "applied": True},
+         {"edge": 9, "width": 0.07, "segments": 3, "applied": True}]
+     and faces("BevSegmentsArray") > 6 and not mods("BevSegmentsArray")),
+    ("modifier.bevel",
+     {"objects": "BevArray", "width": [0.05, 0.1, 0.15, 0.2],
+      "segments": [1, 2, 3, 4]},
+     {"edges": True},
+     lambda r: (
+         r.get("applied") is True and r.get("modifier") is None
+         and r.get("bevels") == [
+             {"edge": 8, "width": 0.05, "segments": 1, "applied": True},
+             {"edge": 9, "width": 0.1, "segments": 2, "applied": True},
+             {"edge": 10, "width": 0.15, "segments": 3, "applied": True},
+             {"edge": 11, "width": 0.2, "segments": 4, "applied": True}]
+         and faces("BevArray") > 6 and not mods("BevArray")
+         and bpy.data.objects["BevArray"].data.attributes.get(
+             "__arturo_bevel_source_edge") is None
+         and _bl.get_selection(bpy.data.objects["BevArray"], "edges", required=False) == [])),
+    (None, _cleanup_bevel_array_probe, None, None),
     ("modifier.bevel", {"objects": "BevC", "width": 0.1, "segments": 2},
      {"angle": 60},
      lambda r: _mod_of("BevC").limit_method == "ANGLE"

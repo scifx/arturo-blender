@@ -1,4 +1,4 @@
-"""可移植网格内核：点 / 线 / 面
+"""可移植网格内核：点 / 边 / 面
 ================================
 
 纯 Python 的小几何内核，输入输出都是朴素列表
@@ -123,6 +123,16 @@ def rotate_point(p: Sequence[float], pivot: Sequence[float],
     c, s = math.cos(th), math.sin(th)
     r = add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)))
     return add(r, pivot)
+
+
+def rotate_euler_point(p: Sequence[float], pivot: Sequence[float],
+                       rotation: Sequence[float]) -> Vec:
+    """按 XYZ 顺序用角度制欧拉角旋转一个点。"""
+    out = tuple(float(c) for c in p)
+    for axis, angle in zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), rotation):
+        if abs(float(angle)) > 1e-12:
+            out = rotate_point(out, pivot, axis, float(angle))
+    return out
 
 
 # ------------------------------------------------------------------ 图元
@@ -345,6 +355,8 @@ def extrude_faces(verts: list[list[float]], faces: list[tuple],
                   prov: dict | None = None):
     """区域挤出：选中面整体沿法线（或给定方向）挤出，只在区域边界生成侧壁。"""
     selected = sorted(set(int(i) for i in sel))
+    if any(i < 0 or i >= len(faces) for i in selected):
+        raise IndexError("face index out of range")
     if not selected:
         _prov_identity(prov, len(verts), len(faces))
         return verts, faces, []
@@ -398,6 +410,129 @@ def extrude_faces(verts: list[list[float]], faces: list[tuple],
         prov["verts"] = vsrc
         prov["faces"] = kept_idx + selected + wall_src
     return verts, new_faces, cap_idx
+
+
+def _adjacent_faces_by_edge(edges: Sequence[Sequence[int]],
+                            faces: Sequence[Sequence[int]]) -> list[list[int]]:
+    """面索引邻接表，按边表顺序返回。"""
+    edge_index = {}
+    for i, edge in enumerate(edges):
+        key = tuple(sorted((int(edge[0]), int(edge[1]))))
+        edge_index.setdefault(key, i)
+    linked: list[list[int]] = [[] for _ in edges]
+    for fi, face in enumerate(faces):
+        if len(face) < 2:
+            continue
+        for j, a in enumerate(face):
+            b = face[(j + 1) % len(face)]
+            ei = edge_index.get(tuple(sorted((int(a), int(b)))))
+            if ei is not None:
+                linked[ei].append(fi)
+    return linked
+
+
+def extrude_verts(verts: list[list[float]], edges: list[tuple],
+                  faces: list[tuple], sel: Iterable[int], offset: float = 1.0,
+                  direction: Sequence[float] | None = None,
+                  prov: dict | None = None):
+    """逐点挤出：复制选中点，沿邻面平均法线连出新边。"""
+    selected = sorted(set(int(i) for i in sel))
+    if any(i < 0 or i >= len(verts) for i in selected):
+        raise IndexError("vertex index out of range")
+    if not selected:
+        _prov_identity(prov, len(verts), len(faces))
+        return verts, edges, faces, []
+
+    old_nverts = len(verts)
+    normals = vertex_normals(verts, faces) if direction is None else None
+    forced_direction = normalize(direction) if direction is not None else None
+    dup: dict[int, int] = {}
+    for vi in selected:
+        vi = int(vi)
+        d = forced_direction if forced_direction is not None else normals[vi]
+        dup[vi] = len(verts)
+        verts.append([verts[vi][k] + d[k] * float(offset) for k in range(3)])
+
+    edge_keys = {tuple(sorted((int(e[0]), int(e[1])))) for e in edges}
+    out_edges = [tuple(int(v) for v in e) for e in edges]
+    for vi, ni in dup.items():
+        key = tuple(sorted((vi, ni)))
+        if key not in edge_keys:
+            out_edges.append((vi, ni))
+            edge_keys.add(key)
+    for edge in edges:
+        a, b = int(edge[0]), int(edge[1])
+        if a in dup and b in dup:
+            pair = (dup[a], dup[b])
+            key = tuple(sorted(pair))
+            if key not in edge_keys:
+                out_edges.append(pair)
+                edge_keys.add(key)
+
+    if prov is not None:
+        prov["verts"] = list(range(old_nverts)) + selected
+        prov["faces"] = list(range(len(faces)))
+    return verts, out_edges, list(faces), sorted(dup.values())
+
+
+def extrude_edges(verts: list[list[float]], edges: list[tuple],
+                  faces: list[tuple], sel: Iterable[int], offset: float = 1.0,
+                  direction: Sequence[float] | None = None,
+                  prov: dict | None = None):
+    """逐边挤出：复制选中边的端点，生成顶边和连接四边面。"""
+    selected = sorted(set(int(i) for i in sel))
+    if not edges:
+        edges = derive_edges(faces)
+    if any(i < 0 or i >= len(edges) for i in selected):
+        raise IndexError("edge index out of range")
+    if not selected:
+        _prov_identity(prov, len(verts), len(faces))
+        return verts, edges, faces, []
+
+    old_nverts, old_nfaces = len(verts), len(faces)
+    adjacent = _adjacent_faces_by_edge(edges, faces)
+    edge_normals: dict[int, Vec] = {}
+    for ei in selected:
+        if direction is not None:
+            edge_normals[ei] = normalize(direction)
+            continue
+        normals = [face_normal(verts, faces[fi]) for fi in adjacent[ei]]
+        edge_normals[ei] = normalize(centroid(normals)) if normals else (0.0, 0.0, 1.0)
+
+    normal_sum: dict[int, list[float]] = {}
+    for ei in selected:
+        for vi in edges[ei]:
+            acc = normal_sum.setdefault(int(vi), [0.0, 0.0, 0.0])
+            n = edge_normals[ei]
+            for axis in range(3):
+                acc[axis] += n[axis]
+    dup: dict[int, int] = {}
+    for vi in sorted(normal_sum):
+        n = normalize(normal_sum[vi])
+        dup[vi] = len(verts)
+        verts.append([verts[vi][k] + n[k] * float(offset) for k in range(3)])
+
+    out_edges = [tuple(int(v) for v in e) for e in edges]
+    top_keys = []
+    for ei in selected:
+        a, b = (int(v) for v in edges[ei])
+        top = (dup[a], dup[b])
+        top_keys.append(tuple(sorted(top)))
+        out_edges.append(top)
+    for vi, ni in dup.items():
+        out_edges.append((vi, ni))
+
+    new_faces = list(faces)
+    wall_src: list[int] = []
+    for ei in selected:
+        a, b = (int(v) for v in edges[ei])
+        new_faces.append((a, b, dup[b], dup[a]))
+        wall_src.append(adjacent[ei][0] if adjacent[ei] else -1)
+
+    if prov is not None:
+        prov["verts"] = list(range(old_nverts)) + sorted(dup)
+        prov["faces"] = list(range(old_nfaces)) + wall_src
+    return verts, out_edges, new_faces, top_keys
 
 
 def inset_faces(verts: list[list[float]], faces: list[tuple],
@@ -513,6 +648,98 @@ def delete_verts(verts: list[list[float]], faces: list[tuple], sel: Iterable[int
     if prov is not None:
         prov["faces"] = kept_idx
     return out
+
+
+def delete_mesh_components(verts: list[list[float]], edges: Sequence[Sequence[int]],
+                           faces: Sequence[Sequence[int]], kind: str,
+                           sel: Iterable[int], keep_verts: bool = False,
+                           element_verts: Sequence[Sequence[int]] | None = None,
+                           prov: dict | None = None):
+    """Delete selected mesh elements while preserving valid loose edges.
+
+    ``kind`` is one of ``verts``, ``edges``, ``faces`` or ``elements``. Edge
+    deletion removes adjacent faces (Blender's edge-delete behavior); face
+    deletion keeps only the remaining face surface unless ``keep_verts`` is set.
+    ``element_verts`` supplies vertex sets for connected-island selection.
+    """
+    nverts, nfaces = len(verts), len(faces)
+    edge_rows = [tuple(int(v) for v in e) for e in edges]
+    face_rows = [tuple(int(v) for v in f) for f in faces]
+    selected = sorted(set(int(i) for i in sel))
+    if kind not in {"verts", "edges", "faces", "elements"}:
+        raise ValueError(f"unsupported mesh delete kind: {kind}")
+
+    dead_verts: set[int] = set()
+    dead_edges: set[tuple[int, int]] = set()
+    dead_faces: set[int] = set()
+    if kind == "verts":
+        if any(not 0 <= vi < nverts for vi in selected):
+            raise IndexError("vertex index out of range")
+        dead_verts = set(selected)
+        for ei, edge in enumerate(edge_rows):
+            if set(edge) & dead_verts:
+                dead_edges.add(tuple(sorted(edge)))
+        dead_faces = {fi for fi, face in enumerate(face_rows)
+                      if set(face) & dead_verts}
+    elif kind == "edges":
+        for ei in selected:
+            if not 0 <= ei < len(edge_rows):
+                raise IndexError(f"edge index out of range: {ei}")
+            dead_edges.add(tuple(sorted(edge_rows[ei])))
+        dead_faces = {
+            fi for fi, face in enumerate(face_rows)
+            if any(tuple(sorted((face[j], face[(j + 1) % len(face)]))) in dead_edges
+                   for j in range(len(face)))
+        }
+    elif kind == "faces":
+        dead_faces = set(selected)
+        if any(not 0 <= fi < nfaces for fi in dead_faces):
+            raise IndexError("face index out of range")
+    else:
+        elements = list(element_verts or ())
+        for ei in selected:
+            if not 0 <= ei < len(elements):
+                raise IndexError(f"element index out of range: {ei}")
+            dead_verts.update(int(v) for v in elements[ei])
+        dead_edges = {tuple(sorted(edge)) for edge in edge_rows
+                      if set(edge) & dead_verts}
+        dead_faces = {fi for fi, face in enumerate(face_rows)
+                      if set(face) & dead_verts}
+
+    kept_faces_idx = [i for i in range(nfaces) if i not in dead_faces]
+    kept_faces = [face_rows[i] for i in kept_faces_idx]
+
+    if kind == "faces":
+        if keep_verts:
+            kept_edges = edge_rows
+            keep = set(range(nverts))
+        else:
+            # Mirror the existing default: deleting faces also removes loose
+            # vertices/edges not used by a surviving face.
+            kept_edges = derive_edges(kept_faces)
+            keep = {v for face in kept_faces for v in face}
+    else:
+        kept_edges = [edge for edge in edge_rows
+                      if tuple(sorted(edge)) not in dead_edges]
+        if keep_verts:
+            keep = set(range(nverts)) - dead_verts
+        else:
+            keep = ({v for face in kept_faces for v in face}
+                    | {v for edge in kept_edges for v in edge})
+
+    order = sorted(v for v in keep if 0 <= v < nverts)
+    remap = {old: new for new, old in enumerate(order)}
+    out_verts = [list(verts[i]) for i in order]
+    out_edges = [(remap[a], remap[b]) for a, b in kept_edges
+                 if a in remap and b in remap and a != b]
+    # from_pydata cannot accept a face with fewer than three distinct vertices;
+    # all current cases remove whole faces, but guard against malformed input.
+    out_faces = [tuple(remap[v] for v in face) for face in kept_faces
+                 if len(face) >= 3 and all(v in remap for v in face)]
+    if prov is not None:
+        prov["verts"] = order
+        prov["faces"] = kept_faces_idx
+    return out_verts, out_edges, out_faces
 
 
 def compact(verts: list[list[float]], faces: list[tuple], keep: set[int] | None = None,
@@ -811,6 +1038,83 @@ def select_faces_by_normal(verts: Sequence[Sequence[float]],
     d = normalize(direction)
     cos_t = math.cos(math.radians(max(0.0, min(180.0, tolerance_deg))))
     return [i for i, f in enumerate(faces) if dot(face_normal(verts, f), d) >= cos_t]
+
+
+def mesh_elements(verts: Sequence[Sequence[float]],
+                  edges: Sequence[Sequence[int]],
+                  faces: Sequence[Sequence[int]]) -> list[dict[str, list[int]]]:
+    """Return connected mesh islands, including loose edges and isolated verts.
+
+    Explicit edge indices retain their input indices. If a caller omits an edge
+    that is implied by a polygon loop, that edge is added after the explicit
+    edges (the same convention used by ``from_pydata``). Results are ordered by
+    the smallest vertex index, so component indices are deterministic.
+    """
+    nverts = len(verts)
+    edge_rows: list[tuple[int, int]] = []
+    edge_refs: list[int] = []
+    seen_edges: dict[tuple[int, int], int] = {}
+
+    def add_edge(edge, ref: int) -> None:
+        if len(edge) < 2:
+            return
+        a, b = int(edge[0]), int(edge[1])
+        if not (0 <= a < nverts and 0 <= b < nverts):
+            return
+        key = (a, b) if a < b else (b, a)
+        if key in seen_edges:
+            return
+        seen_edges[key] = len(edge_rows)
+        edge_rows.append(key)
+        edge_refs.append(ref)
+
+    for ei, edge in enumerate(edges):
+        add_edge(edge, ei)
+    for ei, edge in enumerate(derive_edges(faces), start=len(edges)):
+        add_edge(edge, ei)
+
+    adjacency: list[set[int]] = [set() for _ in range(nverts)]
+    for a, b in edge_rows:
+        adjacency[a].add(b)
+        adjacency[b].add(a)
+
+    groups: list[list[int]] = []
+    component_of: dict[int, int] = {}
+    for start in range(nverts):
+        if start in component_of:
+            continue
+        index = len(groups)
+        component_of[start] = index
+        group = [start]
+        stack = [start]
+        while stack:
+            vertex = stack.pop()
+            for neighbor in sorted(adjacency[vertex]):
+                if neighbor not in component_of:
+                    component_of[neighbor] = index
+                    group.append(neighbor)
+                    stack.append(neighbor)
+        groups.append(sorted(group))
+
+    edge_groups: list[list[int]] = [[] for _ in groups]
+    for key, ref in zip(edge_rows, edge_refs):
+        comp = component_of.get(key[0])
+        if comp is not None:
+            edge_groups[comp].append(ref)
+
+    face_groups: list[list[int]] = [[] for _ in groups]
+    for fi, face in enumerate(faces):
+        if not face:
+            continue
+        first = int(face[0])
+        comp = component_of.get(first)
+        if comp is not None and all(component_of.get(int(v)) == comp for v in face):
+            face_groups[comp].append(fi)
+
+    return [{"verts": group,
+             "edges": sorted(edge_groups[i]),
+             "faces": face_groups[i]}
+            for i, group in enumerate(groups)]
 
 
 def bbox(verts: Sequence[Sequence[float]]):

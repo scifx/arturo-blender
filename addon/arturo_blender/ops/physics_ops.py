@@ -14,6 +14,15 @@ from __future__ import annotations
 from ..core.registry import A, O, OpError, op
 from . import _bl
 
+RIGID_BODY_SHAPES = (
+    "BOX", "SPHERE", "CAPSULE", "CYLINDER", "CONE", "CONVEX_HULL",
+    "MESH", "COMPOUND",
+)
+RIGID_BODY_JOINT_TYPES = (
+    "FIXED", "POINT", "HINGE", "SLIDER", "PISTON", "GENERIC",
+    "GENERIC_SPRING", "MOTOR",
+)
+
 SHAPES = {
     "凸包": "CONVEX_HULL", "convex": "CONVEX_HULL", "convexhull": "CONVEX_HULL",
     "网格": "MESH", "mesh": "MESH",
@@ -82,7 +91,10 @@ def _rb_info(ob) -> dict:
 @op("rigidbody.set", args=(A("objects", "objects", "一个或一批物体"),),
     opts=(O("passive", "bool", False, "被动（不受力，只挡别人）"),
           O("mass", "number", None, "质量"),
-          O("shape", "string", None, "碰撞形状：凸包/网格/盒/球/胶囊/圆柱/圆锥/复合"),
+          O("shape", "string", None,
+            "碰撞形状 ID：CONVEX_HULL/MESH/BOX/SPHERE/CAPSULE/CYLINDER/CONE/COMPOUND；"
+            "别名：凸包/网格/盒(方块)/球/胶囊/圆柱/圆锥/复合，以及 convex/convexhull/mesh/box/sphere/capsule/cylinder/cone/compound",
+            choices=RIGID_BODY_SHAPES),
           O("friction", "number", None, "摩擦"),
           O("bounce", "number", None, "弹性"),
           O("margin", "number", None, "碰撞边距"),
@@ -202,7 +214,10 @@ def rigidbody_clear(objects):
 
 
 @op("rigidbody.constrain", args=(A("pairs", "block", "对表，来自「就近配对」"),),
-    opts=(O("type", "string", None, "类型：固定/点/铰链/滑块/活塞/通用/弹簧/马达"),
+    opts=(O("type", "string", None,
+            "刚体关节类型 ID；别名：固定/点/铰链/滑块/活塞/通用/弹簧/马达，"
+            "以及 fixed/point/hinge/slider/piston/generic/spring/motor",
+            choices=RIGID_BODY_JOINT_TYPES),
           O("breaking", "number", None, "断裂阈值；不写就不会断"),
           O("disableCollisions", "bool", None,
             "两者之间不再碰撞；Blender 默认开着，写 false 才关得掉"),

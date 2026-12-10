@@ -13,6 +13,13 @@ PATHS = {
     "scale": ("scale", 3, False),
 }
 
+# Blender 5.3 Keyframe.interpolation enum identifiers. Older/newer Blender
+# versions may expose a slightly different RNA enum.
+KEYFRAME_INTERPOLATIONS = (
+    "CONSTANT", "LINEAR", "BEZIER", "SINE", "QUAD", "CUBIC", "QUART",
+    "QUINT", "EXPO", "CIRC", "BACK", "BOUNCE", "ELASTIC",
+)
+
 
 @op("anim.range", args=(A("start", "int", "从第几帧"), A("end", "int", "到第几帧")),
     opts=(O("fps", "int", None, "帧率，默认不改"),),
@@ -89,6 +96,70 @@ def anim_key_any(object, frame, path, value=None):  # noqa: A002
     return dict(_bl.obj_info(ob, with_mesh=False), frame=f, keyed=[path])
 
 
+def _visibility_value(value):
+    """Normalize visible-state inputs while keeping Arturo logicals native."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"开", "开启", "显示", "可见", "true", "yes", "1"}:
+            return True
+        if token in {"关", "关闭", "隐藏", "不可见", "false", "no", "0"}:
+            return False
+    raise OpError("bad_type", op="anim.keyVisibility", param="visible",
+                  expect="开 / 关 或 Arturo true / false", got=repr(value))
+
+
+def _key_visibility(ob, visible, frame, paths):
+    keyed = []
+    for path in paths:
+        # Blender stores the inverse of the user-facing visible state.
+        setattr(ob, path, not visible)
+        inserted = ob.keyframe_insert(data_path=path, frame=frame)
+        if inserted is False:
+            raise OpError("blender_error",
+                          detail=f"无法给 {ob.name}.{path} 插入第 {frame} 帧关键帧")
+        # Visibility is discrete; a constant key avoids interpolating through
+        # a partial state between adjacent frames.
+        for curve in _bl.action_fcurves(ob):
+            if curve.data_path != path:
+                continue
+            for point in curve.keyframe_points:
+                if abs(float(point.co[0]) - frame) < 1e-4:
+                    point.interpolation = "CONSTANT"
+            curve.update()
+        keyed.append(path)
+    return dict(_bl.obj_info(ob, with_mesh=False),
+                visible=visible, frame=frame, keyed=keyed)
+
+
+@op("anim.keyVisibility",
+    args=(A("frame", "int", "插入关键帧的帧号"),
+          A("objects", "objects", "一个或多个物体"),
+          A("visible", "any", "开 / 关，也可写 Arturo true / false")),
+    opts=(O("viewport", "bool", False, "给视图显示状态打关键帧"),
+          O("render", "bool", False, "给渲染显示状态打关键帧")),
+    returns="any", doc="在指定帧记录物体显示状态；默认视图，.视图 / .渲染指定通道",
+    examples=('关键帧显示.视图.渲染 12 "灯" true',),
+    attributes_at_start=True)
+def anim_key_visibility(frame, objects, visible, viewport=False, render=False):
+    is_visible = _visibility_value(visible)
+    channels = []
+    if viewport:
+        channels.append("hide_viewport")
+    if render:
+        channels.append("hide_render")
+    if not channels:
+        # Match the existing show/hide vocabulary: without a channel switch,
+        # the operation affects viewport visibility only.
+        channels = ["hide_viewport"]
+
+    frame = int(frame)
+    obs = _bl.resolve_objects(objects)
+    results = [_key_visibility(ob, is_visible, frame, channels) for ob in obs]
+    return _bl.shaped(objects, results)
+
+
 @op("anim.keys", args=(A("object", "object", "物体"),), opts=(),
     returns="block", doc="列出物体上所有的关键帧曲线")
 def anim_keys(object):  # noqa: A002
@@ -140,7 +211,9 @@ def anim_marker(name, frame):
 
 
 @op("anim.interpolation", args=(A("object", "object", "物体"),
-                                A("type", "string", "CONSTANT / LINEAR / BEZIER")),
+                                A("type", "string",
+                                  "Blender 关键帧插值枚举；当前版本的完整标识符见下方可用值",
+                                  choices=KEYFRAME_INTERPOLATIONS)),
     opts=(O("path", "string", None, "只作用于某条数据路径"),),
     returns="dict", doc="统一设置关键帧插值方式")
 def anim_interpolation(object, type, path=None):  # noqa: A002

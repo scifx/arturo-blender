@@ -79,41 +79,66 @@ class _Runtime:
     def __init__(self, run):
         self.run = run
         self.handlers: dict = {}
-        self.seq = 0
+        self.subscriptions: set[str] = set()
+        # 只消费本次运行开始后的事件，避免新脚本收到旧运行留下的队列内容。
+        self.seq = BUS.sequence()
         self.stop_listening = False
 
     def subscribe(self, name: str, interval: float):
-        return self.run.main(lambda: BUS.subscribe(name, interval))
+        result = self.run.main(lambda: BUS.subscribe(name, interval))
+        self.subscriptions.add(name)
+        return result
 
     def unsubscribe(self, name: str):
-        return self.run.main(lambda: BUS.unsubscribe(name))
+        result = self.run.main(lambda: BUS.unsubscribe(name))
+        self.handlers.pop(name, None)
+        self.subscriptions.discard(name)
+        return result
+
+    def cleanup(self, direct: bool = False) -> None:
+        """移除本次运行安装的全部侦听；停止收尾时允许主线程直接调用。"""
+        names = sorted(self.subscriptions | set(self.handlers))
+        self.handlers.clear()
+        for name in names:
+            try:
+                if direct or threading.current_thread() is threading.main_thread():
+                    BUS.unsubscribe(name)
+                else:
+                    self.run.main(lambda event_name=name: BUS.unsubscribe(event_name))
+            except BaseException:  # noqa: BLE001 —— 收尾继续处理其余事件
+                # 保留失败项，stop() 在主线程上还有一次直接清扫机会。
+                continue
+            self.subscriptions.discard(name)
 
     def emit(self, name: str, data: dict):
         return self.run.main(lambda: BUS.emit(name, data))
 
     def listen(self, seconds: float, interp) -> dict:
-        """事件循环：轮询 → 派发给 Arturo 处理块，直到超时或被停止。"""
-        deadline = time.time() + max(0.0, seconds)
+        """轮询并派发事件；退出（包括超时）时自动清理本次运行的侦听。"""
+        deadline = time.monotonic() + max(0.0, seconds)
         total = 0
-        while True:
-            if self.run.stopping or self.stop_listening:
-                break
-            left = deadline - time.time()
-            if left <= 0:
-                break
-            reply = BUS.poll(self.seq, timeout=min(left, 1.0))
-            events = reply.get("events") or []
-            if not events:
-                continue
-            self.seq = reply.get("last", self.seq)
-            for event in events:
-                if self.run.stopping:
+        try:
+            while True:
+                if self.run.stopping or self.stop_listening:
+                    raise ScriptStopped()
+                left = deadline - time.monotonic()
+                if left <= 0:
                     break
-                handler = self.handlers.get(event.get("name"))
-                if handler is None:
+                reply = BUS.poll(self.seq, timeout=min(left, 1.0))
+                events = reply.get("events") or []
+                if not events:
                     continue
-                interp.evaluator.call(handler, [artwords.to_art(event)])
-                total += 1
+                self.seq = reply.get("last", self.seq)
+                for event in events:
+                    if self.run.stopping:
+                        break
+                    handler = self.handlers.get(event.get("name"))
+                    if handler is None:
+                        continue
+                    interp.evaluator.call(handler, [artwords.to_art(event)])
+                    total += 1
+        finally:
+            self.cleanup()
         return {"dispatched": total, "until": self.seq}
 
 
@@ -243,6 +268,12 @@ class EmbeddedRun:
             except Exception:  # noqa: BLE001
                 self._safe_emit(str(exc))
         finally:
+            # 即使脚本没有进入事件循环，也不能把运行期间注册的 Blender handler
+            # 留给下一次运行。监听事件自己的 finally 已清过一次，这里是幂等兜底。
+            try:
+                self._runtime.cleanup()
+            except BaseException:  # noqa: BLE001 —— 清理失败也不能阻止 _done.set()
+                pass
             # 收尾本身也可能被异步异常打断，所以 `_done.set()` 必须待在
             # 最内层的 finally 里 —— 它是「这个 run 结束了」的唯一凭据。
             try:
@@ -373,6 +404,10 @@ class EmbeddedRun:
             # 兜底清扫：脚本线程自己来不及撤回的残留任务，在这里一次清干净。
             # 不做这一步，「停止」之后定时器还会把它们泵出来改场景。
             DISPATCHER.cancel_all()
+            # stop() 通常由 Blender 主线程调用；工作线程若正卡在 dispatcher
+            # 回合里，不能指望它自己清场，主线程再直接拆一次本次运行的侦听。
+            if threading.current_thread() is threading.main_thread():
+                self._runtime.cleanup(direct=True)
 
     def wait(self, timeout: float | None = None) -> int:
         """等脚本跑完。在主线程上等的话，顺便帮它泵调度队列，否则会互相死等。"""

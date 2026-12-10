@@ -1,4 +1,4 @@
-"""点 / 线 / 面 编辑。
+"""点 / 边 / 面 编辑。
 
 选择集保存在插件侧（按物体名），所以脚本在物体模式下也能安全地做
 "选面 → 挤出 → 内插 → 细分"这一套，不依赖 Blender 的编辑模式上下文。
@@ -7,28 +7,40 @@
 
 from __future__ import annotations
 
+import math
+
 from ..core import meshkernel as mk
-from ..core.registry import A, O, OpError, op
+from ..core.registry import A, O, OpError, fuse_signs, op
 from . import _bl
 
-KINDS = ("verts", "edges", "faces")
+KINDS = ("verts", "edges", "faces", "elements")
+KIND_LABELS = {"object": "物体", "verts": "点", "edges": "边",
+               "faces": "面", "elements": "元素"}
+_LEVEL_FLAGS = (O("verts", "bool", False, "按点层级操作"),
+                O("edges", "bool", False, "按边层级操作"),
+                O("faces", "bool", False, "按面层级操作"),
+                O("elements", "bool", False, "按连通网格孤岛操作"))
+_COMPONENT_FLAGS = _LEVEL_FLAGS[:3]
 
 
-def _kind(value, ob=None) -> str:
-    """没写元素类型时，用这个物体最近一次挑选的类型。"""
-    if value is None and ob is not None:
-        return _bl.last_kind(ob.name)
-    k = str(value or "faces").lower()
-    alias = {"vert": "verts", "vertex": "verts", "point": "verts", "points": "verts",
-             "edge": "edges", "line": "edges", "lines": "edges",
-             "face": "faces", "poly": "faces", "polygon": "faces",
-             "点": "verts", "顶点": "verts", "边": "edges", "线": "edges",
-             "面": "faces", "多边形": "faces"}
-    k = alias.get(k, k)
-    if k not in KINDS:
-        raise OpError("bad_type", op="mesh.select", param="kind",
-                      expect="verts|edges|faces", got=k)
-    return k
+def _kind_from_flags(op_id, ob=None, *, verts=False, edges=False, faces=False,
+                     elements=False, follow=False, default="object",
+                     allowed=("object",) + KINDS) -> str:
+    """读互斥层级属性；无属性时按该词的默认层级执行。"""
+    chosen = [kind for kind, enabled in
+              (("verts", verts), ("edges", edges), ("faces", faces),
+               ("elements", elements)) if enabled]
+    if len(chosen) > 1:
+        raise OpError("bad_type", op=op_id, param="selectionKind",
+                      expect="点 / 边 / 面 / 元素只能选一种",
+                      got=" / ".join(KIND_LABELS[k] for k in chosen))
+    kind = chosen[0] if chosen else (
+        _bl.last_kind(ob.name) if follow and ob is not None else default)
+    if kind not in allowed:
+        supported = " / ".join(KIND_LABELS[k] for k in allowed)
+        raise OpError("bad_type", op=op_id, param="selectionKind",
+                      expect=supported, got=KIND_LABELS.get(kind, kind))
+    return kind
 
 
 def _apply_selection(ob, k, chosen):
@@ -40,40 +52,72 @@ def _apply_selection(ob, k, chosen):
 
 def _pool(ob, k):
     verts, edges, faces = _bl.read_mesh(ob)
-    return verts, edges, faces, {"verts": len(verts), "edges": len(edges),
-                                 "faces": len(faces)}[k]
+    pools = {"verts": len(verts), "edges": len(edges), "faces": len(faces),
+             "elements": len(mk.mesh_elements(verts, edges, faces))}
+    return verts, edges, faces, pools[k]
 
 
-_KIND_OPT = O("kind", "string", "faces", "verts / edges / faces")
-_KIND_FOLLOW = O("kind", "string", None, "点还是面；不写就跟着上一次的挑选")
+@op("mesh.selectAll", args=(A("objects", "objects", "物体或物体集"),),
+    opts=_LEVEL_FLAGS + (O("cancel", "bool", False, "取消目标层级的选择"),),
+    returns="any", doc="全选目标对象；加点 / 边 / 面 / 元素属性时全选对应网格层级",
+    examples=("全选 板", "全选.点 板", "全选.取消.面 板"))
+def mesh_select_all(objects, verts=False, edges=False, faces=False,
+                    elements=False, cancel=False):
+    obs = _bl.resolve_objects(objects)
+    kind = _kind_from_flags("mesh.selectAll", default="object",
+                            verts=verts, edges=edges, faces=faces,
+                            elements=elements)
+    out = []
+    for ob in obs:
+        if kind == "object":
+            try:
+                ob.select_set(not cancel)
+            except Exception:  # noqa: BLE001
+                setattr(ob, "_selected", not cancel)
+            out.append(dict(_bl.obj_info(ob, with_mesh=False),
+                            kind="object", count=0 if cancel else 1))
+        else:
+            _, _, _, pool = _pool(ob, kind)
+            chosen = set() if cancel else set(range(pool))
+            out.append(_apply_selection(ob, kind, chosen))
+    return _bl.shaped(objects, out)
 
 
-@op("mesh.selectAll", args=(A("object", "object", "物体"),), opts=(_KIND_OPT,),
-    returns="dict", doc="全选",
-    examples=("全选 板",))
-def mesh_select_all(object, kind="faces"):  # noqa: A002
+def mesh_select_none(object, verts=False, edges=False, faces=False):  # noqa: A002
+    """内部清选区实现；公开词统一为「全选.取消」。"""
     ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    _, _, _, pool = _pool(ob, k)
-    return _apply_selection(ob, k, set(range(pool)))
+    kind = _kind_from_flags("mesh.selectAll", ob, verts=verts,
+                            edges=edges, faces=faces, default="faces",
+                            allowed=("verts", "edges", "faces"))
+    return _apply_selection(ob, kind, set())
 
 
-@op("mesh.selectNone", args=(A("object", "object", "物体"),), opts=(_KIND_OPT,),
-    returns="dict", doc="全不选")
-def mesh_select_none(object, kind="faces"):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    return _apply_selection(ob, _kind(kind), set())
-
-
-@op("mesh.selectInvert", args=(A("object", "object", "物体"),), opts=(_KIND_OPT,),
-    returns="dict", doc="反选")
-def mesh_select_invert(object, kind="faces"):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    _, _, _, pool = _pool(ob, k)
-    # 反选不需要"先得有选区"：空集反过来就是全选。
-    cur = set(_bl.get_selection(ob, k, required=False))
-    return _apply_selection(ob, k, set(range(pool)) - cur)
+@op("mesh.selectInvert", args=(A("objects", "objects", "物体或物体集"),),
+    opts=_LEVEL_FLAGS, returns="any", doc="反转对象选择，或反转指定网格层级的选择",
+    examples=("反选 板", "反选.面 板"))
+def mesh_select_invert(objects, verts=False, edges=False, faces=False, elements=False):
+    obs = _bl.resolve_objects(objects)
+    kind = _kind_from_flags("mesh.selectInvert", default="object",
+                            verts=verts, edges=edges, faces=faces,
+                            elements=elements)
+    out = []
+    for ob in obs:
+        if kind == "object":
+            try:
+                was_selected = bool(ob.select_get())
+            except Exception:  # noqa: BLE001
+                was_selected = bool(getattr(ob, "_selected", False))
+            try:
+                ob.select_set(not was_selected)
+            except Exception:  # noqa: BLE001
+                setattr(ob, "_selected", not was_selected)
+            out.append(dict(_bl.obj_info(ob, with_mesh=False), kind="object",
+                            count=0 if was_selected else 1))
+            continue
+        _, _, _, pool = _pool(ob, kind)
+        cur = set(_bl.get_selection(ob, kind, required=False))
+        out.append(_apply_selection(ob, kind, set(range(pool)) - cur))
+    return _bl.shaped(objects, out)
 
 
 @op("mesh.selectFacing",
@@ -112,111 +156,835 @@ def mesh_select_box_verts(object, min, max):  # noqa: A002
 @op("mesh.selectBoxFaces",
     args=(A("object", "object", "物体"), A("min", "vec3", "盒子的一角 [x y z]"),
           A("max", "vec3", "对角 [x y z]")),
-    opts=(), returns="dict", doc="框选面：选中整个落在这个长方体里的面")
+    opts=(), returns="dict", doc="框选面：选中整个落在这个长方体里的面",
+    examples=("框选面 板 [-2 -2 0] [0 0 2]",))
 def mesh_select_box_faces(object, min, max):  # noqa: A002
     return _box(_bl.resolve_object(object), "faces", min, max)
 
 
 @op("mesh.selectIndices",
     args=(A("object", "object", "物体"), A("indices", "block", "编号表，如 [0 3 7]")),
-    opts=(_KIND_OPT,), returns="dict", doc="按编号选")
-def mesh_select_indices(object, indices, kind="faces"):  # noqa: A002
+    opts=_COMPONENT_FLAGS, returns="dict", doc="按编号选点、边或面；不写层级时仍按原有规则默认选面",
+    examples=("按编号选 板 [0 3 7]", "按编号选.边 板 [0 3 7]"))
+def mesh_select_indices(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
     ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
+    k = _kind_from_flags("mesh.selectIndices", ob, verts=verts, edges=edges,
+                         faces=faces, default="faces",
+                         allowed=("verts", "edges", "faces"))
     _, _, _, pool = _pool(ob, k)
-    return _apply_selection(ob, k, {_bl.clamp_index(int(i), pool) for i in indices})
+    chosen = {_bl.clamp_index(int(i), pool) for i in indices}
+    return _apply_selection(ob, k, chosen)
+
+
+def _view3d_override(context):
+    window = getattr(context, "window", None)
+    if window is None:
+        windows = list(getattr(getattr(context, "window_manager", None), "windows", []))
+        window = windows[0] if windows else None
+    screen = getattr(window, "screen", None) if window is not None else None
+    if screen is None:
+        return None
+    for area in screen.areas:
+        if area.type != "VIEW_3D":
+            continue
+        region = next((region for region in area.regions if region.type == "WINDOW"), None)
+        if region is not None:
+            return window, area, region
+    return None
+
+
+def _component_selection_snapshot(bm):
+    return {
+        "verts": {int(item.index) for item in bm.verts if item.select},
+        "edges": {int(item.index) for item in bm.edges if item.select},
+        "faces": {int(item.index) for item in bm.faces if item.select},
+    }
+
+
+def _restore_component_selection(ob, mesh, selection, select_mode) -> None:
+    """Restore an interrupted Edit Mode selection after a failed native call."""
+    import bmesh  # noqa: PLC0415
+
+    try:
+        _bl.bpy().context.tool_settings.mesh_select_mode = select_mode
+        bm = bmesh.from_edit_mesh(mesh)
+        for sequence in (bm.verts, bm.edges, bm.faces):
+            sequence.ensure_lookup_table()
+            sequence.index_update()
+        for kind, sequence in (("verts", bm.verts), ("edges", bm.edges),
+                               ("faces", bm.faces)):
+            selected = selection.get(kind, set())
+            for element in sequence:
+                element.select_set(element.index in selected)
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _select_native_component_walk(object, indices, *, op_id: str,
+                                  native_operator: str, label: str,
+                                  verts=False, edges=False, faces=False):
+    """Run Blender's native edge-ring or edge-loop operator for a component mode."""
+    import bmesh  # noqa: PLC0415
+
+    ob = _bl.resolve_object(object)
+    kind = _kind_from_flags(op_id, ob, verts=verts, edges=edges,
+                            faces=faces, default="edges",
+                            allowed=("verts", "edges", "faces"))
+    b = _bl.bpy()
+    context = b.context
+    me = _bl.mesh_of(ob)
+    was_edit = getattr(ob, "mode", "OBJECT") == "EDIT"
+    view_layer = context.view_layer
+    original_active = view_layer.objects.active
+    original_select_mode = tuple(context.tool_settings.mesh_select_mode)
+    original_objects = list(view_layer.objects)
+    original_object_selection = {
+        item.name: bool(item.select_get()) for item in original_objects
+    }
+    original_components = None
+    mode_entered = False
+    completed = False
+    chosen = []
+
+    try:
+        if not was_edit:
+            for item in original_objects:
+                item.select_set(False)
+            ob.select_set(True)
+            view_layer.objects.active = ob
+            b.ops.object.mode_set(mode="EDIT")
+            mode_entered = True
+        else:
+            view_layer.objects.active = ob
+
+        bm = bmesh.from_edit_mesh(me)
+        for sequence in (bm.verts, bm.edges, bm.faces):
+            sequence.ensure_lookup_table()
+            sequence.index_update()
+        original_components = _component_selection_snapshot(bm)
+
+        mode_name = {"verts": "VERT", "edges": "EDGE", "faces": "FACE"}[kind]
+        b.ops.mesh.select_mode(type=mode_name, use_extend=False)
+        bm = bmesh.from_edit_mesh(me)
+        for sequence in (bm.verts, bm.edges, bm.faces):
+            sequence.ensure_lookup_table()
+            sequence.index_update()
+
+        sequence = {"verts": bm.verts, "edges": bm.edges,
+                    "faces": bm.faces}[kind]
+        picked, _single = _bl.indices(indices, len(sequence))
+        picked = sorted(set(picked))
+        if not picked:
+            raise OpError("bad_type", op=op_id, param="indices",
+                          expect="至少一个有效种子编号",
+                          got="空编号表")
+
+        picked_set = set(picked)
+        seed_pairs = []
+        if kind == "edges":
+            seed_pairs = [(index, None) for index in picked]
+        elif kind == "verts":
+            if len(picked) == 1:
+                vertex_index = picked[0]
+                incident = sorted(bm.verts[vertex_index].link_edges,
+                                  key=lambda edge: edge.index)
+                if not incident:
+                    raise OpError("bad_type", op=op_id, param="indices",
+                                  expect="种子点至少连接一条网格边",
+                                  got=repr(picked))
+                # One vertex has several possible directions. Use its lowest
+                # numbered incident edge as the deterministic native seed.
+                seed_pairs = [(int(incident[0].index), vertex_index)]
+            else:
+                participating = set()
+                for edge in bm.edges:
+                    endpoints = sorted(int(vertex.index) for vertex in edge.verts)
+                    if all(index in picked_set for index in endpoints):
+                        seed_pairs.append((int(edge.index), endpoints[0]))
+                        participating.update(endpoints)
+                if not seed_pairs or participating != picked_set:
+                    raise OpError("bad_type", op=op_id, param="indices",
+                                  expect="多个种子点需成对连接为边",
+                                  got=repr(picked))
+        elif len(picked) == 1:
+            face_index = picked[0]
+            incident = sorted(bm.faces[face_index].edges,
+                              key=lambda edge: edge.index)
+            if not incident:
+                raise OpError("bad_type", op=op_id, param="indices",
+                              expect="种子面至少包含一条网格边",
+                              got=repr(picked))
+            edge = incident[0]
+            if len(edge.link_faces) > 2:
+                raise OpError("bad_type", op=op_id, param="indices",
+                              expect="种子边为流形边（最多连接两个面）",
+                              got=f"边 {edge.index} 连接 {len(edge.link_faces)} 个面")
+            # A lone face also needs a direction; pick its lowest numbered
+            # boundary edge, then let Blender calculate the native face loop.
+            seed_pairs = [(int(edge.index), face_index)]
+        else:
+            participating = set()
+            for edge in bm.edges:
+                linked = sorted(int(face.index) for face in edge.link_faces
+                                if face.index in picked_set)
+                if len(linked) < 2:
+                    continue
+                if len(edge.link_faces) > 2:
+                    raise OpError("bad_type", op=op_id, param="indices",
+                                  expect="共享种子边为流形边（最多连接两个面）",
+                                  got=f"边 {edge.index} 连接 {len(edge.link_faces)} 个面")
+                seed_pairs.append((int(edge.index), linked[0]))
+                participating.update(linked)
+            if not seed_pairs or participating != picked_set:
+                raise OpError("bad_type", op=op_id, param="indices",
+                              expect="多个种子面需成对共享一条边",
+                              got=repr(picked))
+
+        native_context = _view3d_override(context)
+        if native_context is None:
+            raise OpError("blender_error",
+                          detail=f"{label}需要 Blender 中可用的 3D 视图区域")
+
+        edit_objects = list(getattr(context, "objects_in_mode", []) or [])
+        try:
+            object_index = edit_objects.index(ob)
+        except ValueError:
+            object_index = 0
+
+        # Clear old component flags before asking Blender to calculate the walk.
+        # The plugin only maps seed indices; the native operator determines all
+        # continuation through the mesh topology.
+        for sequence_to_clear in (bm.verts, bm.edges, bm.faces):
+            for element in sequence_to_clear:
+                element.select_set(False)
+        bm.select_history.clear()
+        bmesh.update_edit_mesh(me, loop_triangles=False, destructive=False)
+
+        window, area, region = native_context
+        native_select = getattr(b.ops.mesh, native_operator)
+        with context.temp_override(window=window, area=area, region=region):
+            for position, (edge_index, component_index) in enumerate(seed_pairs):
+                kwargs = {
+                    "object_index": object_index,
+                    "edge_index": edge_index,
+                    "extend": position > 0,
+                    "deselect": False,
+                    "toggle": False,
+                }
+                if kind == "verts":
+                    kwargs["vert_index"] = component_index
+                elif kind == "faces":
+                    kwargs["face_index"] = component_index
+                result = native_select(**kwargs)
+                if "FINISHED" not in result:
+                    raise RuntimeError(f"Blender {native_operator} did not finish")
+
+        bm = bmesh.from_edit_mesh(me)
+        sequence = {"verts": bm.verts, "edges": bm.edges,
+                    "faces": bm.faces}[kind]
+        sequence.ensure_lookup_table()
+        sequence.index_update()
+        chosen = sorted(int(element.index) for element in sequence if element.select)
+        if not set(picked).issubset(chosen):
+            raise OpError("bad_type", op=op_id, param="indices",
+                          expect=f"原生{label}结果包含全部种子编号",
+                          got=f"种子 {picked}，结果 {chosen}")
+        if not chosen:
+            raise OpError("bad_type", op=op_id, param="indices",
+                          expect=f"能形成有效的{label}", got=repr(picked))
+        bmesh.update_edit_mesh(me, loop_triangles=False, destructive=False)
+        completed = True
+    except OpError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise OpError("blender_error", detail=f"{ob.name} {label}失败：{exc}") from exc
+    finally:
+        if not completed and original_components is not None \
+                and getattr(ob, "mode", "OBJECT") == "EDIT":
+            _restore_component_selection(ob, me, original_components,
+                                         original_select_mode)
+        if mode_entered and getattr(ob, "mode", "OBJECT") == "EDIT":
+            try:
+                b.ops.object.mode_set(mode="OBJECT")
+            except Exception:  # noqa: BLE001
+                pass
+        if not was_edit:
+            for item in original_objects:
+                try:
+                    item.select_set(original_object_selection.get(item.name, False))
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                view_layer.objects.active = original_active
+                context.tool_settings.mesh_select_mode = original_select_mode
+            except Exception:  # noqa: BLE001
+                pass
+        elif original_active is not ob:
+            try:
+                view_layer.objects.active = original_active
+            except Exception:  # noqa: BLE001
+                pass
+
+    _bl.set_selection(ob.name, kind, chosen)
+    if not was_edit:
+        _bl.sync_selection_flags(ob)
+    return dict(_bl.obj_info(ob), kind=kind, count=len(chosen))
+
+
+@op("mesh.selectRing",
+    args=(A("object", "object", "物体"),
+          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号")),
+    opts=_COMPONENT_FLAGS, returns="dict",
+    doc="使用 Blender 原生 edgering_select 选取与种子边平行、沿垂直面行方向并排扩展的边环。可给单个或多个编号；单个点 / 面用编号最小的相邻边确定方向，多个点 / 面种子需边相邻",
+    examples=('并排选择.边 "机身" 6',
+              '并排选择.点 "机身" 8',
+              '并排选择.面 "机身" 5'))
+def mesh_select_ring(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
+    """Select Blender's native edge ring (parallel edges/faces)."""
+    return _select_native_component_walk(
+        object, indices, op_id="mesh.selectRing", native_operator="edgering_select",
+        label="并排选择", verts=verts, edges=edges, faces=faces)
+
+
+@op("mesh.selectLoop",
+    args=(A("object", "object", "物体"),
+          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号")),
+    opts=_COMPONENT_FLAGS, returns="dict",
+    doc="使用 Blender 原生 loop_select 沿走线方向选取循环点、边或面。可给单个或多个编号；单个点 / 面用编号最小的相邻边确定方向，多个点 / 面种子需边相邻",
+    examples=('环状选择.边 "机身" 6',
+              '环状选择.点 "机身" 8',
+              '环状选择.面 "机身" 5'))
+def mesh_select_loop(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
+    """Select Blender's native edge loop in vertex, edge or face mode."""
+    return _select_native_component_walk(
+        object, indices, op_id="mesh.selectLoop", native_operator="loop_select",
+        label="环状选择", verts=verts, edges=edges, faces=faces)
 
 
 @op("mesh.selected", args=(A("object", "object", "物体"),),
-    opts=(_KIND_FOLLOW,),
-    returns="dict", doc="读回当前选择集")
-def mesh_selected(object, kind=None):  # noqa: A002
+    opts=_LEVEL_FLAGS, returns="dict", doc="读取指定网格层级的当前选择；未指定时沿用上次的网格选择",
+    examples=())
+def mesh_selected(object, verts=False, edges=False, faces=False,
+                  elements=False):  # noqa: A002
     ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    sel = _bl.get_selection(ob, k, required=False)
-    return {"name": ob.name, "kind": k, "count": len(sel), "indices": sel}
+    kind = _kind_from_flags("mesh.selected", ob, verts=verts, edges=edges,
+                            faces=faces, elements=elements, follow=True,
+                            default="faces", allowed=KINDS)
+    selected = _bl.get_selection(ob, kind, required=False)
+    return {"name": ob.name, "kind": kind, "count": len(selected),
+            "indices": selected}
 
 
-def _sel_verts(ob, kind: str) -> list[int]:
-    """把任意类型的选择集展开成顶点索引。"""
+def _selection_groups(ob, kind: str):
+    """Return selected component groups as lists of vertex indices."""
     verts, edges, faces = _bl.read_mesh(ob)
-    sel = _bl.get_selection(ob, kind)
+    selected = _bl.get_selection(ob, kind)
     if kind == "verts":
-        return sel
-    pool = edges if kind == "edges" else faces
-    out: set[int] = set()
-    for i in sel:
-        out.update(pool[i])
-    return sorted(out)
+        groups = [[_bl.clamp_index(i, len(verts))] for i in selected]
+    elif kind == "edges":
+        groups = [list(edges[_bl.clamp_index(i, len(edges))]) for i in selected]
+    elif kind == "faces":
+        groups = [list(faces[_bl.clamp_index(i, len(faces))]) for i in selected]
+    elif kind == "elements":
+        elements = mk.mesh_elements(verts, edges, faces)
+        groups = [list(elements[_bl.clamp_index(i, len(elements))]["verts"])
+                  for i in selected]
+    else:
+        raise OpError("bad_type", param="selectionKind",
+                      expect="点 / 边 / 面 / 元素", got=KIND_LABELS.get(kind, kind))
+    if not groups:
+        raise OpError("no_selection", name=ob.name)
+    return verts, edges, faces, groups
 
 
-@op("mesh.move", args=(A("object", "object", "物体"), A("offset", "vec3", "挪多少 [x y z]")),
-    opts=(_KIND_FOLLOW,),
-    returns="dict", doc="移动选中的点 / 线 / 面")
-def mesh_move(object, offset, kind=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    verts, edges, faces = _bl.read_mesh(ob)
-    idx = _sel_verts(ob, k)
-    n = mk.transform_verts(verts, idx, translate=tuple(offset))
+def _vec3(value, *, op_id: str, param: str) -> tuple[float, float, float]:
+    value = fuse_signs(value)
+    if (not isinstance(value, (list, tuple)) or len(value) != 3
+            or not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                       for c in value)):
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="三维坐标 [x y z]", got=str(value))
+    return tuple(float(c) for c in value)
+
+
+def _position_rows(value, *, op_id: str, param: str = "position"):
+    """Accept a single xyz vector or a list of xyz vectors."""
+    value = fuse_signs(value)
+    if isinstance(value, (list, tuple)) and len(value) == 3 \
+            and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                    for c in value):
+        return [_vec3(value, op_id=op_id, param=param)], True
+    if isinstance(value, (list, tuple)):
+        try:
+            rows = [_vec3(row, op_id=op_id, param=param) for row in value]
+        except OpError:
+            raise
+        if rows:
+            return rows, False
+    raise OpError("bad_type", op=op_id, param=param,
+                  expect="[x y z] 或一组 [x y z] 坐标", got=str(value))
+
+
+def _position_count_error(op_id: str, param: str, expected: int, got: int):
+    raise OpError("bad_type", op=op_id, param=param,
+                  expect=f"{expected} 组坐标（逐项对应）", got=f"{got} 组")
+
+
+def _space_from_flags(op_id: str, local, world) -> str:
+    if local and world:
+        raise OpError("bad_type", op=op_id, param="space",
+                      expect="局部 / 世界只能选一个",
+                      got="局部 + 世界")
+    return "LOCAL" if local else "WORLD"
+
+
+def _fallback_local_to_world(ob, point):
+    """Fake-bpy fallback; the real path uses matrix_world directly."""
+    value = tuple(float(c) for c in point)
+    chain, seen = [], set()
+    cur = ob
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = getattr(cur, "parent", None)
+    for node in chain:
+        scale = getattr(node, "scale", (1.0, 1.0, 1.0))
+        value = tuple(value[i] * float(scale[i]) for i in range(3))
+        euler = getattr(node, "rotation_euler", (0.0, 0.0, 0.0))
+        degrees = tuple(math.degrees(float(c)) for c in euler)
+        value = mk.rotate_euler_point(value, (0.0, 0.0, 0.0), degrees)
+        location = getattr(node, "location", (0.0, 0.0, 0.0))
+        value = tuple(value[i] + float(location[i]) for i in range(3))
+    return value
+
+
+def _fallback_world_to_local(ob, point):
+    value = tuple(float(c) for c in point)
+    chain, seen = [], set()
+    cur = ob
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = getattr(cur, "parent", None)
+    for node in reversed(chain):
+        location = getattr(node, "location", (0.0, 0.0, 0.0))
+        value = tuple(value[i] - float(location[i]) for i in range(3))
+        euler = getattr(node, "rotation_euler", (0.0, 0.0, 0.0))
+        for axis, angle in reversed(tuple(zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), euler))):
+            value = mk.rotate_point(value, (0.0, 0.0, 0.0), axis,
+                                    -math.degrees(float(angle)))
+        scale = getattr(node, "scale", (1.0, 1.0, 1.0))
+        value = tuple(value[i] / float(scale[i]) if abs(float(scale[i])) > 1e-12
+                      else 0.0 for i in range(3))
+    return value
+
+
+def _local_to_world(ob, point):
+    try:
+        from mathutils import Vector  # noqa: PLC0415
+        result = ob.matrix_world @ Vector(point)
+        return tuple(float(c) for c in result)
+    except Exception:  # noqa: BLE001 —— fake bpy has no full Matrix API
+        return _fallback_local_to_world(ob, point)
+
+
+def _world_to_local(ob, point):
+    try:
+        from mathutils import Vector  # noqa: PLC0415
+        result = ob.matrix_world.inverted() @ Vector(point)
+        return tuple(float(c) for c in result)
+    except Exception:  # noqa: BLE001 —— fake bpy has no full Matrix API
+        return _fallback_world_to_local(ob, point)
+
+
+def _local_points_to_work(ob, verts, space: str):
+    if space == "LOCAL":
+        return [tuple(float(c) for c in v) for v in verts]
+    return [_local_to_world(ob, v) for v in verts]
+
+
+def _write_work_points(ob, verts, work_points, indices, space: str):
+    for i in indices:
+        point = work_points[i]
+        verts[i] = list(point if space == "LOCAL" else _world_to_local(ob, point))
+
+
+def _set_object_world_position(ob, point):
+    point = tuple(float(c) for c in point)
+    try:
+        import bpy  # noqa: PLC0415
+        from mathutils import Vector  # noqa: PLC0415
+        bpy.context.view_layer.update()
+        matrix = ob.matrix_world.copy()
+        matrix.translation = Vector(point)
+        ob.matrix_world = matrix
+        bpy.context.view_layer.update()
+    except Exception:  # noqa: BLE001 —— fake bpy / objects without writable matrices
+        parent = getattr(ob, "parent", None)
+        ob.location = (tuple(point) if parent is None
+                       else _fallback_world_to_local(parent, point))
+
+
+def _object_world_location(ob):
+    # 创建/刚变换对象后，Blender 的 matrix_world 可能还停留在上一轮依赖图；
+    # 先刷新再读，否则增量移动会把旧的零点当作当前位置。
+    try:
+        _bl.bpy().context.view_layer.update()
+    except Exception:  # noqa: BLE001 —— fake bpy / 无依赖图的环境
+        pass
+    return tuple(float(c) for c in _bl._world_xyz(ob))
+
+
+def _rotation_chain(ob, vector, inverse=False):
+    """Rotate a direction through object/parent Euler frames, without scale."""
+    value = tuple(float(c) for c in vector)
+    chain, seen = [], set()
+    cur = ob
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = getattr(cur, "parent", None)
+    nodes = reversed(chain) if inverse else chain
+    axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    for node in nodes:
+        euler = tuple(float(c) for c in getattr(node, "rotation_euler", (0, 0, 0)))
+        order = reversed(tuple(zip(axes, euler))) if inverse else zip(axes, euler)
+        for axis, angle in order:
+            value = mk.rotate_point(value, (0, 0, 0), axis,
+                                    -math.degrees(angle) if inverse
+                                    else math.degrees(angle))
+    return value
+
+
+def _object_local_direction_to_world(ob, direction):
+    try:
+        from mathutils import Vector  # noqa: PLC0415
+        return tuple(float(c) for c in
+                     (ob.matrix_world.to_quaternion() @ Vector(direction)))
+    except Exception:  # noqa: BLE001 —— fake bpy matrix has no quaternion API
+        return _rotation_chain(ob, direction)
+
+
+def _set_object_scale(ob, factor, incremental: bool, space: str):
+    factor = tuple(float(c) for c in factor)
+    if space == "LOCAL":
+        current = tuple(float(c) for c in ob.scale)
+        ob.scale = tuple(current[i] * factor[i] if incremental else factor[i]
+                         for i in range(3))
+        return
+    try:
+        from mathutils import Matrix  # noqa: PLC0415
+        bpy = _bl.bpy()
+        bpy.context.view_layer.update()
+        location, rotation, current = ob.matrix_world.decompose()
+        scale = tuple(float(current[i]) * factor[i] if incremental else factor[i]
+                      for i in range(3))
+        ob.matrix_world = Matrix.LocRotScale(location, rotation, scale)
+        bpy.context.view_layer.update()
+    except Exception:  # noqa: BLE001 —— fake bpy fallback
+        current = tuple(float(c) for c in ob.scale)
+        ob.scale = tuple(current[i] * factor[i] if incremental else factor[i]
+                         for i in range(3))
+
+
+def _set_object_rotation(ob, rotation, incremental: bool, space: str):
+    angles = tuple(float(c) for c in rotation)
+    try:
+        from mathutils import Euler, Matrix  # noqa: PLC0415
+        bpy = _bl.bpy()
+        bpy.context.view_layer.update()
+        location, current_rotation, scale = ob.matrix_world.decompose()
+        delta = Euler(tuple(math.radians(c) for c in angles), "XYZ").to_quaternion()
+        if space == "LOCAL" and not incremental:
+            # 绝对局部角直接写进对象自身的旋转通道。
+            ob.rotation_euler = tuple(math.radians(c) for c in angles)
+            bpy.context.view_layer.update()
+        else:
+            if incremental:
+                new_rotation = (current_rotation @ delta if space == "LOCAL"
+                                else delta @ current_rotation)
+            else:
+                new_rotation = delta
+            ob.matrix_world = Matrix.LocRotScale(location, new_rotation, scale)
+            bpy.context.view_layer.update()
+    except Exception:  # noqa: BLE001 —— fake bpy fallback
+        radians = tuple(math.radians(c) for c in angles)
+        current = tuple(float(c) for c in ob.rotation_euler)
+        ob.rotation_euler = (tuple(current[i] + radians[i] for i in range(3))
+                             if incremental else radians)
+
+
+def _component_center(points, indices):
+    return mk.centroid([points[i] for i in sorted(set(indices))])
+
+
+def _apply_group_deltas(points, groups, deltas):
+    """Apply requested per-component translations, averaging shared vertices."""
+    total: dict[int, list[float]] = {}
+    counts: dict[int, int] = {}
+    for group, delta in zip(groups, deltas):
+        for vi in set(group):
+            row = total.setdefault(vi, [0.0, 0.0, 0.0])
+            for axis in range(3):
+                row[axis] += float(delta[axis])
+            counts[vi] = counts.get(vi, 0) + 1
+    for vi, delta in total.items():
+        points[vi] = tuple(points[vi][axis] + delta[axis] / counts[vi]
+                           for axis in range(3))
+    return set(total)
+
+
+def _apply_component_move(ob, kind, position_rows, is_single, incremental,
+                          space, op_id):
+    verts, edges, faces, groups = _selection_groups(ob, kind)
+    points = _local_points_to_work(ob, verts, space)
+    if is_single:
+        targets = [position_rows[0]] * len(groups)
+    else:
+        if len(position_rows) != len(groups):
+            _position_count_error(op_id, "position", len(groups), len(position_rows))
+        targets = position_rows
+
+    deltas = []
+    for group, target in zip(groups, targets):
+        if incremental:
+            deltas.append(target)
+        else:
+            component_center = _component_center(points, group)
+            deltas.append(tuple(target[i] - component_center[i] for i in range(3)))
+    changed = _apply_group_deltas(points, groups, deltas)
+    _write_work_points(ob, verts, points, changed, space)
     _bl.write_mesh(ob, verts, edges, faces)
     _bl.sync_selection_flags(ob)
-    return dict(_bl.obj_info(ob), moved=n)
+    return dict(_bl.obj_info(ob), moved=len(changed))
 
 
-@op("mesh.scale", args=(A("object", "object", "物体"), A("factor", "vec3", "倍数 [x y z]")),
-    opts=(_KIND_FOLLOW, O("pivot", "vec3", None, "缩放中心，默认取选区中心")),
-    returns="dict", doc="缩放选中的元素")
-def mesh_scale(object, factor, kind=None, pivot=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    verts, edges, faces = _bl.read_mesh(ob)
-    idx = _sel_verts(ob, k)
-    n = mk.transform_verts(verts, idx, scale=tuple(factor), pivot=pivot)
+@op("mesh.move",
+    args=(A("objects", "objects", "物体或物体集"),
+          A("position", "positions", "默认位移增量 [x y z]；.位置 下为目标坐标，或与选中点 / 边 / 面 / 元素逐项对应的坐标表")),
+    opts=_LEVEL_FLAGS + (O("increment", "bool", True,
+                            "默认按位移增量解释坐标；也可显式写 .增量"),
+                         O("absolute", "bool", False,
+                           "把坐标解释为目标位置；.位置会覆盖默认增量模式"),
+                         O("local", "bool", False, "按物体局部坐标解释")),
+    returns="any", doc="默认把坐标作为位移增量加到物体或选中组件的当前位置；.位置显式设定目标坐标并覆盖默认增量。点 / 边 / 面 / 元素属性指定网格层级；边 / 面按各自中心定位，.局部按物体局部坐标解释",
+    examples=('按编号选.点 "板" [0 1] | 移动.点 [0 0 0.1]',
+              '按编号选.点 "板" [0 1] | 移动.点.位置 [[0 0 1] [1 0 1]]',
+              '按编号选.面 "板" [0] | 移动.面.局部 [0 0 0.2]'))
+def mesh_move(objects, position, verts=False, edges=False, faces=False,
+              elements=False, increment=True, absolute=False, local=False):
+    space = "LOCAL" if local else "WORLD"
+    incremental = bool(increment) and not bool(absolute)
+    pos_rows, is_single = _position_rows(position, op_id="mesh.move")
+    kind = _kind_from_flags("mesh.move", default="object", verts=verts,
+                            edges=edges, faces=faces, elements=elements)
+    obs = _bl.resolve_objects(objects)
+    if kind == "object":
+        if is_single:
+            targets = [pos_rows[0]] * len(obs)
+        else:
+            if len(pos_rows) != len(obs):
+                _position_count_error("mesh.move", "position", len(obs), len(pos_rows))
+            targets = pos_rows
+        out = []
+        for ob, target in zip(obs, targets):
+            if incremental:
+                delta = (target if space == "WORLD"
+                         else _object_local_direction_to_world(ob, target))
+                current = _object_world_location(ob)
+                _set_object_world_position(ob, tuple(current[i] + delta[i]
+                                                     for i in range(3)))
+            elif space == "LOCAL":
+                ob.location = tuple(target)
+            else:
+                _set_object_world_position(ob, target)
+            out.append(dict(_bl.obj_info(ob, with_mesh=False), moved=1))
+        return _bl.shaped(objects, out)
+
+    total_groups = sum(len(_selection_groups(ob, kind)[3]) for ob in obs)
+    if not is_single and len(pos_rows) != total_groups:
+        _position_count_error("mesh.move", "position", total_groups, len(pos_rows))
+
+    out, cursor = [], 0
+    for ob in obs:
+        count = len(_selection_groups(ob, kind)[3])
+        if is_single:
+            rows, one = pos_rows, True
+        else:
+            rows, one = pos_rows[cursor:cursor + count], False
+            cursor += count
+        out.append(_apply_component_move(ob, kind, rows, one, incremental,
+                                         space, "mesh.move"))
+    return _bl.shaped(objects, out)
+
+
+def _rotation_angles(rotation):
+    """三轴欧拉角（度），统一用于物体和网格层级。"""
+    return _vec3(rotation, op_id="mesh.rotate", param="rotation")
+
+
+def _component_rotate_or_scale(ob, kind, values, space, center, op_id,
+                               scale=False):
+    verts, edges, faces, groups = _selection_groups(ob, kind)
+    indices = sorted({vi for group in groups for vi in group})
+    points = _local_points_to_work(ob, verts, space)
+    pivot = (tuple(center) if center is not None
+             else mk.centroid([points[i] for i in indices]))
+    if scale:
+        factors = tuple(float(c) for c in values)
+        for vi in indices:
+            p = points[vi]
+            points[vi] = tuple(pivot[i] + (p[i] - pivot[i]) * factors[i]
+                               for i in range(3))
+        changed = indices
+    else:
+        angles = tuple(float(c) for c in values)
+        for vi in indices:
+            points[vi] = mk.rotate_euler_point(points[vi], pivot, angles)
+        changed = indices
+    _write_work_points(ob, verts, points, changed, space)
     _bl.write_mesh(ob, verts, edges, faces)
-    return dict(_bl.obj_info(ob), scaled=n)
+    _bl.sync_selection_flags(ob)
+    result = dict(_bl.obj_info(ob))
+    result["scaled" if scale else "rotated"] = len(changed)
+    return result
 
 
-@op("mesh.rotate", args=(A("object", "object", "物体"), A("angle", "number", "角度（度）")),
-    opts=(_KIND_FOLLOW, O("axis", "vec3", (0, 0, 1), "旋转轴，默认 Z"),
-          O("pivot", "vec3", None, "旋转中心，默认取选区中心")),
-    returns="dict", doc="旋转选中的元素")
-def mesh_rotate(object, angle, kind=None, axis=(0, 0, 1), pivot=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    verts, edges, faces = _bl.read_mesh(ob)
-    idx = _sel_verts(ob, k)
-    n = mk.transform_verts(verts, idx, rotate_axis=tuple(axis),
-                           rotate_angle=float(angle), pivot=pivot)
-    _bl.write_mesh(ob, verts, edges, faces)
-    return dict(_bl.obj_info(ob), rotated=n)
+@op("mesh.scale",
+    args=(A("objects", "objects", "物体或物体集"),
+          A("factor", "vec3", "缩放倍数 [x y z]")),
+    opts=_LEVEL_FLAGS + (O("increment", "bool", False, "物体层级在当前缩放上相乘"),
+                         O("local", "bool", False, "按物体局部坐标轴缩放")),
+    returns="any", doc="默认缩放物体或物体集合；点 / 边 / 面 / 元素属性指定网格层级。物体层级的 .增量在当前缩放上相乘；组件围绕当前选区中心缩放，.局部按物体局部轴",
+    examples=("全选.面 板 | 缩放.面 [1.1 1.1 1]",
+              "缩放.增量 柱子 [1.1 1.1 1.1]"))
+def mesh_scale(objects, factor, verts=False, edges=False, faces=False,
+               elements=False, increment=False, local=False):
+    space = "LOCAL" if local else "WORLD"
+    values = _vec3(factor, op_id="mesh.scale", param="factor")
+    kind = _kind_from_flags("mesh.scale", default="object", verts=verts,
+                            edges=edges, faces=faces, elements=elements)
+    obs = _bl.resolve_objects(objects)
+    out = []
+    if kind == "object":
+        for ob in obs:
+            _set_object_scale(ob, values, increment, space)
+            out.append(dict(_bl.obj_info(ob, with_mesh=False), scaled=1))
+    else:
+        for ob in obs:
+            out.append(_component_rotate_or_scale(ob, kind, values, space, None,
+                                                   "mesh.scale", scale=True))
+    return _bl.shaped(objects, out)
 
 
-@op("mesh.extrude", args=(A("objects", "objects", "物体，一个或一批"),
-                          A("offset", "number", "挤出距离")),
-    opts=(O("direction", "vec3", None, "指定方向，默认沿面法线"),
-          O("keepSelection", "bool", True, "把新生成的顶面设为新的选择集")),
-    returns="any",
-    doc="挤出选中的面（区域挤出，只在边界生成侧壁）。一个或一批都行",
-    examples=("挤出 板 0.5",
-              '找物体 "格子_*" | 选朝向面 [0 0 1] | 挤出 0.3'))
-def mesh_extrude(objects, offset, direction=None, keepSelection=True):  # noqa: N803
+@op("mesh.rotate",
+    args=(A("objects", "objects", "物体或物体集"),
+          A("rotation", "vec3", "欧拉角（度）[x y z]")),
+    opts=_LEVEL_FLAGS + (O("increment", "bool", False, "物体层级在当前旋转上叠加"),
+                         O("local", "bool", False, "按物体局部坐标轴旋转")),
+    returns="any", doc="默认旋转物体或物体集合；点 / 边 / 面 / 元素属性指定网格层级，角度为 XYZ 欧拉角（度）。物体层级的 .增量叠加当前旋转；组件围绕选区中心旋转，.局部按物体局部坐标解释",
+    examples=("旋转.增量.局部 柱子 [0 0 15]",
+              "按编号选.面 板 [0] | 旋转.面 [0 0 30]"))
+def mesh_rotate(objects, rotation, verts=False, edges=False, faces=False,
+                elements=False, increment=False, local=False):
+    space = "LOCAL" if local else "WORLD"
+    angles = _rotation_angles(rotation)
+    kind = _kind_from_flags("mesh.rotate", default="object", verts=verts,
+                            edges=edges, faces=faces, elements=elements)
+    obs = _bl.resolve_objects(objects)
+    out = []
+    if kind == "object":
+        for ob in obs:
+            _set_object_rotation(ob, angles, increment, space)
+            out.append(dict(_bl.obj_info(ob, with_mesh=False), rotated=1))
+    else:
+        for ob in obs:
+            out.append(_component_rotate_or_scale(ob, kind, angles, space, None,
+                                                   "mesh.rotate", scale=False))
+    return _bl.shaped(objects, out)
+
+
+@op("mesh.extrude",
+    args=(A("objects", "objects", "物体或物体集"),
+          A("offset", "number", "挤出距离")),
+    opts=_COMPONENT_FLAGS + (O("direction", "vec3", None, "指定挤出方向；默认按点 / 边 / 面法线"),
+                             O("keepSelection", "bool", True, "选择新生成的几何")),
+    returns="any", doc="挤出选中的点、边或面；可直接接收「选中的」返回的网格编号，编辑模式下会临时切换模式并在完成后恢复；不写层级时默认挤出面",
+    examples=('选中的.面 "板" | 挤出.面 0.5',
+              "按编号选.点 板 [0] | 挤出.点 0.5",
+              "按编号选.边 板 [0] | 挤出.边.方向:[0 0 1] 0.5"))
+def mesh_extrude(objects, offset, verts=False, edges=False, faces=False,
+                 direction=None, keepSelection=True):  # noqa: N803
+    kind = _kind_from_flags("mesh.extrude", default="faces", verts=verts,
+                            edges=edges, faces=faces,
+                            allowed=("verts", "edges", "faces"))
+    forced_direction = (_vec3(direction, op_id="mesh.extrude", param="direction")
+                        if direction is not None else None)
+    if forced_direction is not None and mk.length(forced_direction) < 1e-12:
+        raise OpError("bad_type", op="mesh.extrude", param="direction",
+                      expect="非零三维方向", got=str(forced_direction))
+
     def one(ob):
-        # 每个物体挤的是**自己**的选区 —— 选区本来就是按物体名存的
-        verts, edges, faces = _bl.read_mesh(ob)
-        sel = _bl.get_selection(ob, "faces")
-        before = len(faces)
+        verts_, edges_, faces_ = _bl.read_mesh(ob)
+        selected = _bl.get_selection(ob, kind)
+        before = (len(verts_), len(edges_), len(faces_))
         prov: dict = {}
-        verts, faces, caps = mk.extrude_faces(verts, faces, sel, float(offset),
-                                              direction, prov=prov)
-        _bl.write_mesh(ob, verts, [], faces, prov=prov)
-        if keepSelection:
-            _bl.set_selection(ob.name, "faces", caps)
-        _bl.sync_selection_flags(ob)
-        return dict(_bl.obj_info(ob), extruded=len(sel),
-                    added=len(faces) - before)
+        if kind == "faces":
+            verts_, faces_, new_selection = mk.extrude_faces(
+                verts_, faces_, selected, float(offset), forced_direction,
+                prov=prov)
+            _bl.write_mesh(ob, verts_, edges_, faces_, prov=prov)
+            new_edges = _bl.read_mesh(ob)[1]
+        elif kind == "verts":
+            verts_, edges_, faces_, new_selection = mk.extrude_verts(
+                verts_, edges_, faces_, selected, float(offset), forced_direction,
+                prov=prov)
+            _bl.write_mesh(ob, verts_, edges_, faces_, prov=prov)
+            new_edges = _bl.read_mesh(ob)[1]
+        else:
+            verts_, edges_, faces_, top_keys = mk.extrude_edges(
+                verts_, edges_, faces_, selected, float(offset), forced_direction,
+                prov=prov)
+            _bl.write_mesh(ob, verts_, edges_, faces_, prov=prov)
+            new_edges = _bl.read_mesh(ob)[1]
+            edge_index = {tuple(sorted(edge)): i for i, edge in enumerate(new_edges)}
+            new_selection = [edge_index[tuple(sorted(edge))] for edge in top_keys]
 
-    return _bl.fan_out(objects, one)
+        selection_after = _bl.set_selection(
+            ob.name, kind, new_selection if keepSelection else [])
+        _bl.sync_selection_flags(ob)
+        after = (len(verts_), len(new_edges), len(faces_))
+        return dict(_bl.obj_info(ob), kind=kind, count=len(selection_after),
+                    indices=selection_after, extruded=len(selected),
+                    addedVerts=after[0] - before[0],
+                    addedEdges=after[1] - before[1],
+                    addedFaces=after[2] - before[2])
+
+    # Mesh.from_pydata cannot rebuild topology while the data is in Edit Mode.
+    # Resolve selection payloads first, then switch modes so the BMesh is flushed
+    # to Mesh, rebuild safely, and restore the user's previous editing mode.
+    obs = _bl.resolve_objects(objects)
+    b = _bl.bpy()
+    context = b.context
+    view_layer_objects = context.view_layer.objects
+    active_before = view_layer_objects.active
+    edit_obs = [ob for ob in obs if getattr(ob, "mode", "") == "EDIT"]
+    restore_edit_mode = bool(edit_obs)
+    edit_active = (active_before if getattr(active_before, "mode", "") == "EDIT"
+                   else edit_obs[0] if edit_obs else None)
+    if restore_edit_mode:
+        view_layer_objects.active = edit_active
+        b.ops.object.mode_set(mode="OBJECT")
+    try:
+        results = [one(ob) for ob in obs]
+    finally:
+        if restore_edit_mode:
+            view_layer_objects.active = (active_before if active_before is not None
+                                         else edit_active)
+            b.ops.object.mode_set(mode="EDIT")
+    return _bl.shaped(objects, results)
 
 
 @op("mesh.inset", args=(A("objects", "objects", "物体，一个或一批"),
@@ -258,25 +1026,42 @@ def mesh_subdivide(object, cuts, all=False):  # noqa: A002
     return _bl.obj_info(ob)
 
 
-@op("mesh.delete", args=(A("object", "object", "物体"),),
-    opts=(_KIND_FOLLOW, O("keepVerts", "bool", False, "删面时保留孤立顶点")),
-    returns="dict", doc="删除选中的面或点")
-def mesh_delete(object, kind=None, keepVerts=False):  # noqa: A002,N803
-    ob = _bl.resolve_object(object)
-    k = _kind(kind, ob)
-    verts, edges, faces = _bl.read_mesh(ob)
-    sel = _bl.get_selection(ob, k)
-    prov: dict = {}
-    if k == "faces":
-        verts, faces = mk.delete_faces(verts, faces, sel, keepVerts, prov=prov)
-    elif k == "verts":
-        verts, faces = mk.delete_verts(verts, faces, sel, prov=prov)
-    else:
-        raise OpError("bad_type", op="mesh.delete", param="kind",
-                      expect="verts|faces", got=k)
-    _bl.write_mesh(ob, verts, [], faces, prov=prov)
-    _bl.set_selection(ob.name, k, [])
-    return _bl.obj_info(ob)
+@op("mesh.delete", args=(A("objects", "objects", "物体或物体集"),),
+    opts=_LEVEL_FLAGS + (O("keepVerts", "bool", False,
+                           "删组件时保留未被面使用的点和边"),),
+    returns="any", doc="默认删除物体或物体集合；点 / 边 / 面 / 元素属性删除当前对应选区",
+    examples=("删除 板",
+              "按编号选.点 板 [0] | 删除.点",
+              "按编号选.面 板 [0] | 删除.面.保留孤点",
+              "全选.元素 碎块 | 删除.元素"))
+def mesh_delete(objects, verts=False, edges=False, faces=False, elements=False,
+                keepVerts=False):  # noqa: N803
+    kind = _kind_from_flags("mesh.delete", default="object", verts=verts,
+                            edges=edges, faces=faces, elements=elements)
+    if kind == "object":
+        # 复用物体删除的镜像辅助物体清理、数据块回收和输入形状保持。
+        from .scene_ops import object_delete  # noqa: PLC0415
+        return object_delete(objects)
+
+    def one(ob):
+        verts_, edges_, faces_ = _bl.read_mesh(ob)
+        selected = _bl.get_selection(ob, kind)
+        components = mk.mesh_elements(verts_, edges_, faces_)
+        element_verts = [row["verts"] for row in components]
+        prov: dict = {}
+        try:
+            new_verts, new_edges, new_faces = mk.delete_mesh_components(
+                verts_, edges_, faces_, kind, selected,
+                keep_verts=bool(keepVerts), element_verts=element_verts,
+                prov=prov)
+        except (IndexError, ValueError) as exc:
+            raise OpError("bad_index", index=str(exc), count=len(selected)) from exc
+        _bl.write_mesh(ob, new_verts, new_edges, new_faces, prov=prov)
+        _bl.clear_selection(ob.name)
+        _bl.sync_selection_flags(ob)
+        return dict(_bl.obj_info(ob), kind=kind, deleted=len(selected))
+
+    return _bl.fan_out(objects, one)
 
 
 @op("mesh.merge", args=(A("object", "object", "物体"),),
@@ -331,23 +1116,15 @@ def mesh_add_face(object, indices):  # noqa: A002
     return {"name": ob.name, "index": len(faces) - 1, "faces": len(faces)}
 
 
-# 改东西的词一律交出**物体**，让流继续往下走：
-#   设置顶点 板 [0 1 2] [0 0 1] | 细分曲面 2 | 上色 "#C0392B"
-# 不返回「改了哪几个」是故意的 —— 那串编号是调用方刚传进去的，
-# 原样还回去没有新信息，却要为一次 null（全部点）白建十几万行。
+# 网格修改一律交出**物体**，让流继续往下走：
+#   按编号选.点 板 [0 1 2] | 移动.点.局部 [0 0 1] | 细分曲面 2 | 上色 "#C0392B"
+# 不返回「改了哪几个」是故意的 —— 选择本身由插件按物体保存，
+# 原样还回去没有新信息，却要为一次全选白建十几万行。
 
 
 
-@op("mesh.setVertex",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "顶点编号；可以是一个数、一串数，或 null = 全部", nullable=True),
-          A("position", "any", "新坐标；一个 [x y z]，或与编号等长的一串")),
-    opts=(O("relative", "bool", False, "按相对量偏移，而不是绝对坐标"),),
-    returns="any", doc="设置顶点坐标。编号和坐标都支持成批给",
-    examples=("设置顶点 板 0 [0 0 1]",
-              "设置顶点.相对 板 [0 1 2 3] [0 0 0.5]",
-              "设置顶点 板 null [0 0 0] | 细分曲面 2"))
 def mesh_set_vertex(object, index, position, relative=False):  # noqa: A002
+    """旧的按编号点位辅助；用户入口统一为 mesh.move。"""
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
     idx, single = _bl.indices(index, len(verts))
@@ -364,16 +1141,8 @@ def mesh_set_vertex(object, index, position, relative=False):  # noqa: A002
     return _bl.obj_info(ob)
 
 
-@op("mesh.setEdge",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "边编号；一个数、一串数，或 null = 全部", nullable=True),
-          A("position", "any", "边中点要挪到哪；一个 [x y z] 或一串")),
-    opts=(O("relative", "bool", False, "按相对量偏移"),),
-    returns="any",
-    doc="按中点挪边：整条边平移过去，两个端点一起动，边长不变",
-    examples=("设置边 板 3 [0 0 1]",
-              "设置边.相对 板 [0 1 2] [0 0 0.2]"))
 def mesh_set_edge(object, index, position, relative=False):  # noqa: A002
+    """旧的按编号边位辅助；用户入口统一为 mesh.move。"""
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
     idx, single = _bl.indices(index, len(edges))
@@ -394,16 +1163,8 @@ def mesh_set_edge(object, index, position, relative=False):  # noqa: A002
     return _bl.obj_info(ob)
 
 
-@op("mesh.setFace",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "面编号；一个数、一串数，或 null = 全部", nullable=True),
-          A("position", "any", "面中心要挪到哪；一个 [x y z] 或一串")),
-    opts=(O("relative", "bool", False, "按相对量偏移"),),
-    returns="any",
-    doc="按中心挪面：整个面平移过去，形状不变",
-    examples=("设置面 板 0 [0 0 1]",
-              "设置面.相对 板 null [0 0 0.1]"))
 def mesh_set_face(object, index, position, relative=False):  # noqa: A002
+    """旧的按编号面位辅助；用户入口统一为 mesh.move。"""
     ob = _bl.resolve_object(object)
     verts, edges, faces = _bl.read_mesh(ob)
     idx, single = _bl.indices(index, len(faces))
@@ -572,11 +1333,11 @@ def mesh_select_linked(object):  # noqa: A002
     args=(A("object", "object", "要环切的物体"),),
     opts=(O("cuts", "int", 1, "插入几圈（1-64），默认一圈"),),
     returns="dict",
-    doc="环切：从唯一选中的种子边沿四边面拓扑走边环并插入等距环线；不是平面切割",
-    examples=('按编号选.元素: "边" 机身 [12] | 环切 机身',
-              '按编号选.元素: "边" 机身 [12] | 环切.次数: 3 机身'))
+    doc="环切：从唯一选中的种子边沿四边面拓扑走边环并插入等距边环；不是平面切割",
+    examples=('按编号选.边 机身 [12] | 环切 机身',
+              '按编号选.边 机身 [12] | 环切.次数: 3 机身'))
 def mesh_loop_cut(object, cuts=1):  # noqa: A002
-    """真环切：遍历种子边所在的 quad edge ring，再由 BMesh 插入环线。
+    """真环切：遍历种子边所在的 quad edge ring，再由 BMesh 插入边环。
 
     必须先选中恰好一条边。遍历在边界或非四边面处停止；三角面上的种子边
     不会被误当成环切。几何由 Blender ``subdivide_edgering`` 修改，不是
@@ -882,27 +1643,20 @@ def mesh_separate(object, name=None):  # noqa: A002
 #: 选区的层级阶梯，从细到粗。
 LEVELS = ("verts", "edges", "faces", "element", "object")
 
-_LEVEL_ALIAS = {
-    "vert": "verts", "vertex": "verts", "point": "verts", "points": "verts",
-    "edge": "edges", "line": "edges", "lines": "edges",
-    "face": "faces", "poly": "faces", "polygon": "faces", "polygons": "faces",
-    "island": "element", "elements": "element", "linked": "element",
-    "obj": "object", "objects": "object",
-    # 中文照样认 —— 写 转换层级 "面" 和写 "faces" 是一回事
-    "点": "verts", "顶点": "verts",
-    "边": "edges", "线": "edges",
-    "面": "faces", "多边形": "faces",
-    "元素": "element", "岛": "element", "块": "element", "连通块": "element",
-    "物体": "object", "对象": "object",
-}
 
-
-def _level(value) -> str:
-    k = _LEVEL_ALIAS.get(str(value or "").lower(), str(value or "").lower())
-    if k not in LEVELS:
-        raise OpError("bad_type", op="mesh.toLevel", param="level",
-                      expect="verts|edges|faces|element|object", got=str(value))
-    return k
+def _choice_from_flags(op_id, param, choices, required=False):
+    """从一组互斥布尔属性里取出唯一选择。"""
+    selected = [(name, label) for name, enabled, label in choices if enabled]
+    labels = [label for _name, _enabled, label in choices]
+    if len(selected) > 1:
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="只能启用一个：" + " / ".join(labels),
+                      got=" / ".join(label for _name, label in selected))
+    if not selected:
+        if required:
+            raise OpError("missing_param", op=op_id, param=param)
+        return None
+    return selected[0][0]
 
 
 def _islands(faces) -> list[set[int]]:
@@ -931,39 +1685,54 @@ def _islands(faces) -> list[set[int]]:
     return out
 
 
-@op("mesh.toLevel",
-    args=(A("objects", "objects", "物体，一个或一批"),
-          A("level", "string", "转到哪一级：点 / 边 / 面 / 元素 / 物体")),
-    opts=(O("source", "string", None, "从哪一级转；不写就跟着上一次的挑选"),
+@op("mesh.toLevel", args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=(O("targetVerts", "bool", False, "转到点"),
+          O("targetEdges", "bool", False, "转到边"),
+          O("targetFaces", "bool", False, "转到面"),
+          O("targetElement", "bool", False, "转到连通元素（岛）"),
+          O("targetObject", "bool", False, "筛出物体"),
+          O("sourceVerts", "bool", False, "从点选择转换"),
+          O("sourceEdges", "bool", False, "从边选择转换"),
+          O("sourceFaces", "bool", False, "从面选择转换"),
           O("whole", "bool", False,
             "全包：只要整个元素都被选中才算（默认碰到一个就算）")),
     returns="any",
-    doc="转换层级：把选区在 点 / 边 / 面 / 元素 / 物体 之间换一级",
-    examples=('按编号选.元素:"点" 板 [0] | 转换层级 "边"',
-              '按编号选.元素:"点" 板 [0] | 转换层级 "面"',
-              '找物体 "*" | 选朝向面 [0 0 1] | 转换层级 "物体" | 平移 [0 0 1]'))
-def mesh_to_level(objects, level, source=None, whole=False):
-    """把选区换一级。
+    doc="转换层级：在点 / 边 / 面 / 连通元素 / 物体之间转换；目标用一个开关指定",
+    examples=('按编号选.点 板 [0] | 转换层级.边',
+              '按编号选.点 板 [0] | 转换层级.面',
+              '找物体 "*" | 选朝向面 [0 0 1] | 转换层级.物体 | 移动 [0 0 1]',
+              '转换层级.面.源边 板'))
+def mesh_to_level(objects, targetVerts=False, targetEdges=False,
+                  targetFaces=False, targetElement=False, targetObject=False,
+                  sourceVerts=False, sourceEdges=False, sourceFaces=False,
+                  whole=False):
+    """把选区换一级。目标层级用互斥开关指定；来源默认跟随上一次选择。
 
     默认是**碰到就算**：选了点 0，转到边，就选中所有碰到点 0 的边；
     再转到面，就是那些边所在的面。一路往粗了走，选区越滚越大，
     直到「元素」（整座连通的岛）和「物体」——
     于是这顺带成了一种挑物体的办法：
 
-        找物体 "*" | 选朝向面 [0 0 1] | 转换层级 "物体" | 平移 [0 0 1]
+        找物体 "*" | 选朝向面 [0 0 1] | 转换层级.物体 | 移动 [0 0 1]
                                         ↑ 只有真的朝上的那些物体留下来
 
     `.全包` 换成 Blender 自己那套严格规则：边要两个端点都选中、
     面要所有顶点都选中、物体要整个网格都选中，才算数。
     往细了走（面 → 点）两种规则都是直接摊开，没有区别。
     """
-    want = _level(level)
+    target = _choice_from_flags("mesh.toLevel", "targetLevel", (
+        ("verts", targetVerts, "点"), ("edges", targetEdges, "边"),
+        ("faces", targetFaces, "面"), ("element", targetElement, "元素"),
+        ("object", targetObject, "物体")), required=True)
+    source = _choice_from_flags("mesh.toLevel", "sourceKind", (
+        ("verts", sourceVerts, "源点"), ("edges", sourceEdges, "源边"),
+        ("faces", sourceFaces, "源面")))
     obs = _bl.resolve_objects(objects)
     out = []
     for ob in obs:
         verts, edges, faces = _bl.read_mesh(ob)
         edges = _bl.ensure_edges(faces, edges)
-        src = _kind(source, ob) if source else _bl.last_kind(ob.name)
+        src = source or _bl.last_kind(ob.name)
         sel = _bl.get_selection(ob, src, required=False)
 
         # 第一步：不管从哪儿来，都先摊成一把顶点
@@ -976,13 +1745,13 @@ def mesh_to_level(objects, level, source=None, whole=False):
         hit = (lambda els: all(v in vset for v in els)) if whole \
             else (lambda els: any(v in vset for v in els))
 
-        if want == "verts":
+        if target == "verts":
             chosen = vset
-        elif want == "edges":
+        elif target == "edges":
             chosen = {i for i, e in enumerate(edges) if hit(e)}
-        elif want == "faces":
+        elif target == "faces":
             chosen = {i for i, f in enumerate(faces) if hit(f)}
-        elif want == "element":
+        elif target == "element":
             chosen = set()
             for group in _islands(faces):
                 if hit({v for fi in group for v in faces[fi]}):
@@ -996,7 +1765,7 @@ def mesh_to_level(objects, level, source=None, whole=False):
                 out.append(dict(_bl.obj_info(ob), kind="object", count=len(sel)))
             continue
 
-        out.append(_apply_selection(ob, "faces" if want == "element" else want,
+        out.append(_apply_selection(ob, "faces" if target == "element" else target,
                                     chosen))
     return _bl.shaped(objects, out)
 

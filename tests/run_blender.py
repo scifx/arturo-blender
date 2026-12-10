@@ -68,6 +68,18 @@ def run_example(path: str, locale: str, timeout: float = 300.0):
     return rc, run.lines, time.time() - t0
 
 
+def run_source(source: str, name: str, timeout: float = 90.0):
+    """在当前 Blender 场景里执行一段内联 Arturo 源码。"""
+    run = SERVICE.run_source(source, locale="zh-Hans", name=name)
+    t0 = time.time()
+    while run.running and (time.time() - t0) < timeout:
+        if DISPATCHER.pump() == 0:
+            time.sleep(0.003)
+    DISPATCHER.pump()
+    rc = run.wait(15)
+    return rc, run.lines, time.time() - t0
+
+
 def main() -> int:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
@@ -120,6 +132,24 @@ def main() -> int:
             continue
         print(f"    ({secs:.1f}s)")
         verify(name)
+
+    if not args.only or "origin-pipe" in args.only:
+        print("-" * 72)
+        print("▶ 物体中点管道回归（用户给定的精确写法）", flush=True)
+        reset_scene()
+        source = ('创建立方体 0 [0 0 1] | 物体中点 [0 0 0] '
+                  '| 旋转 [0 45 0]')
+        rc, lines, secs = run_source(source, "origin-pipe-acceptance.art")
+        target = bpy.data.objects.get("Cube")
+        bpy.context.view_layer.update()
+        location = tuple(float(c) for c in target.location) if target else ()
+        rotation = tuple(float(c) for c in target.rotation_euler) if target else ()
+        ok = (rc == 0 and target is not None
+              and all(abs(c) < 1e-5 for c in location)
+              and abs(rotation[1] - math.radians(45)) < 1e-5)
+        check("精确管道：建模 → 物体中点 → 旋转，结果继续流到下游",
+              ok, f"rc={rc}; logs={lines}; location={location}; rotation={rotation}")
+        TIMING.append(("origin-pipe-acceptance", secs))
 
     print("=" * 72)
     for name, secs in TIMING:
@@ -411,6 +441,13 @@ def verify(name: str) -> None:
         check("03 · solidify 厚度改成了 0.09",
               abs(ob.modifiers.get("Solidify").thickness - 0.09) < 1e-6)
         check("03 · 两个材质都在", len(d.materials) == 2, str(len(d.materials)))
+        mirror_sample = d.objects.get("镜像样件")
+        mirror_mod = mirror_sample.modifiers.get("Mirror") if mirror_sample else None
+        helper = mirror_mod.mirror_object if mirror_mod else None
+        check("03 · 镜像 .x 使用指定世界坐标的隐藏参考平面",
+              mirror_mod is not None and list(mirror_mod.use_axis) == [True, False, False]
+              and helper is not None and helper.hide_get()
+              and all(abs(float(helper.location[i])) < 1e-6 for i in range(3)))
         check("03 · 柱子挂了 2 个材质槽", len(ob.data.materials) == 2)
         idx = {p.material_index for p in ob.data.polygons}
         check("03 · 部分面用了第二个材质槽", 1 in idx, str(idx))
@@ -442,9 +479,11 @@ def verify(name: str) -> None:
         ob = d.objects.get("指示器")
         check("05 · 帧事件驱动了物体位置", ob is not None and ob.location[2] > 1.4,
               str(tuple(ob.location) if ob else None))
-        check("05 · 帧事件被挂上了 bpy.app.handlers",
-              len(bpy.app.handlers.frame_change_post) == 1,
+        check("05 · 限时监听结束后帧回调已从 bpy.app.handlers 移除",
+              len(bpy.app.handlers.frame_change_post) == 0,
               str(bpy.app.handlers.frame_change_post))
+        check("05 · 限时监听结束后事件总线无残留侦听",
+              not BUS.installed(), str(BUS.installed()))
     elif name.startswith("06"):
         check("06 · 英文词汇包同样能建出 4 根柱子",
               all(d.objects.get(f"Pillar-{i}") is not None for i in range(1, 5)))

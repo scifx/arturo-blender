@@ -106,8 +106,8 @@ def bench_ops() -> None:
         _bl._SELECTION.clear()
         invoke("mesh.grid", {"size": 4, "segments": seg, "location": [0, 0, 0]}, {"name": "G"})
         faces = len(bpy.data.objects["G"].data.polygons)
-        invoke("mesh.selectAll", {"object": "G"}, {"kind": "faces"})
-        timeit(f"挤出 {faces} 个面", lambda: invoke("mesh.extrude", {"object": "G", "offset": 0.1}, {}), repeat=3)
+        invoke("mesh.selectAll", {"objects": "G"}, {"faces": True})
+        timeit(f"挤出 {faces} 个面", lambda: invoke("mesh.extrude", {"objects": "G", "offset": 0.1}, {}), repeat=3)
 
     for seg in (8, 32):
         bpy.ops.wm.read_factory_settings(use_empty=True)
