@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-4.5%20LTS%20%7C%205.3-orange.svg)](https://www.blender.org/)
 [![tests](https://img.shields.io/badge/最近完整门禁-17%2F17%20通过-brightgreen.svg)](#5-跑起来)
-[![status](https://img.shields.io/badge/版本-0.4.15-lightgrey.svg)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/版本-0.4.16-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -128,7 +128,7 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 | `core/service.py` | 缝成一个单例 `SERVICE` |
 | `vendor/pyart/` | 随包分发的 Arturo 解释器（MIT，1.1 MB 纯 Python，无第三方依赖） |
 | `vocab/*.json` | 手写词表：`zh-Hans` / `en` / `pt-BR`（后者提供 16 个葡语翻译，其余回退到规范名） |
-| `examples/*.art` | 19 个可运行示例；09-12 会真的跑一遍物理解算 |
+| `examples/*.art` | 20 个可运行示例；09-12 会真的跑一遍物理解算 |
 | `docs/词典/` | 142 个词条（含 4 个运行时事件词）：10 个分册 + 审阅表 + 给 AI 的 JSON |
 | `docs/配方.md` | 常用组合怎么拼，每一步在干什么 |
 | `tests/` | 替身 bpy、离线与真机全量关卡、变异测试、性能基准、`gate.sh` |
@@ -144,6 +144,7 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 - **17 火箭闭环**：综合示例；从真实环切一路经过点记录、物体数组、网格载荷合并/拆分，最后渲染。建议在 Blender 里运行。
 - **18 海巡搜救直升机**：用 `截面放样` 建连续机身，再装主旋翼、涵道尾桨、滑橇与救援绞车，最后在停机坪上渲染。
 - **19 矢量与矩阵**：算方向、转矢量、合成 / 拆解矩阵，最后从场景里读回物体的世界矩阵；还演示了这一组怎么**整批**算（一批矢量进去、一批结果出来）。想用这些词之前先读 [`docs/矢量与矩阵.md`](docs/矢量与矩阵.md)。
+- **20 批量数学驱动网格**：把 19 号那组数学词接到点 / 边 / 面上面 —— 读一批点、批量归一与矩阵变换、一次性写回；批量算边长与夹角；用数学顶出一块坡，再按法线、面积挑面挤出。
 - **15 整批与层级、16 实机对账**：偏验证/排错的进阶练习，断言比较多；不是初学入口。
 
 每个示例都可以在 Blender 文本编辑器里直接运行；真机验证命令见下方「5.3 真机测试」。
@@ -205,8 +206,9 @@ python3 tools/check_vocab.py     # 词表体检
 
 ```bash
 B=/path/to/blender
-$B -b --factory-startup --python tests/run_blender.py         # 示例端到端 98 项
-$B -b --factory-startup --python tests/run_blender_ops.py     # 141 个注册 op 全覆盖（282 项）
+$B -b --factory-startup --python tests/run_blender.py         # 示例端到端 99 项
+$B -b --factory-startup --python tests/run_blender_ops.py     # 141 个注册 op 全覆盖（294 项）
+$B -b --factory-startup --python tests/run_docs.py            # 文档里的代码块逐篇真跑
 $B -b --factory-startup --python tests/run_blender_mesh_data.py # 网格数据保全 28 项
 $B -b --factory-startup --python tests/run_embedded.py        # 真机运行时行为 67 项
 $B -b --factory-startup --python tests/run_blender_addon.py   # 装/卸插件 52 项
@@ -229,24 +231,25 @@ xvfb-run -a $B --factory-startup -noaudio --python tests/run_blender_ui.py
 BLENDER_BIN=/path/to/blender-5.3 BLENDER_BIN2=/path/to/blender-4.5 bash tests/gate.sh
 ```
 
-`gate.sh` 在 Blender 与 Xvfb 可用时会跑 9 个离线检查和 8 个真机阶段，共 17 个阶段。
-最近一次完整门禁 17/17 全过；要验证当前工作区，请按上方命令重新运行，断言数可能随代码变化。
+`gate.sh` 在 Blender 与 Xvfb 可用时会跑 9 个离线检查和 9 个真机阶段，共 18 个阶段。
+最近一次完整门禁 18/18 全过；要验证当前工作区，请按上方命令重新运行，断言数可能随代码变化。
 真机阶段各管一件事：
 
 | 阶段 | 管什么 | 为什么单独存在 |
 | --- | --- | --- |
-| `run_blender.py` | 全部示例在真 Blender 上跑出场景（98 项） | 验证解释器 → 工作线程 → 主线程 → bpy，并检查示例 18 的渲染 PNG |
+| `run_blender.py` | 全部示例在真 Blender 上跑出场景（99 项） | 验证解释器 → 工作线程 → 主线程 → bpy，并检查示例 18 的渲染 PNG |
 | `run_blender_ops.py` | **141 个注册 op 一个不落**地调用（逐项断言数见测试输出），并检查关键几何结果 | 示例走不到全部；结尾有覆盖率闸门，新增 op 不写用例直接判失败 |
+| `run_docs.py` | 把 `docs/` 里标了 arturo 的代码块按篇首尾相接真跑一遍（3 篇 39 块） | 语法体检看不出「词用错、物体不存在、参数形状不对」；文档是用户照抄的东西，必须真跑得通 |
 | `run_blender_mesh_data.py` | UV、顶点组、材质、形态键等随网格编辑保全（28 项） | 只看点面数量不够，必须核对 Blender 真实数据 |
 | `run_embedded.py` | 不卡界面、停得下来、慢操作不被超时误杀（67 项） | 线程/调度语义需要在真机上验证 |
 | `run_blender_addon.py` | 从偏好设置装、勾选、点按钮、卸载（52 项） | 用户装的是插件，不是 `import arturo_blender` |
 | `mutate_batch.py` | 把 8 类批量实现错误注入源码，确认示例断言会变红 | 证明断言抓得到错误，不只是正常路径全绿 |
 | `run_blender_ui.py` | 开着窗口跑，并从信息面板复制内容核对（19 项） | 后台模式走阻塞分支，模态 operator 和信息面板路径跑不到 |
 
-**最近一次完整门禁记录**：Blender **5.3.1 Release Candidate**（Python 3.13）+ Xvfb，17 个阶段全部通过；
-示例端到端 98 项、词汇示例 142/142、逐操作 282 项（141/141 op）、网格数据 28 项、
-真机运行时 67 项、插件安装/卸载 52 项、界面检查 19 项；
-离线网格内核 36 项、端到端 45 项、替身运行时 60 项、文档示例 195 项。
+**最近一次完整门禁记录**：Blender **5.3.1 Release Candidate**（Python 3.13）+ Xvfb，18 个阶段全部通过；
+示例端到端 99 项、词汇示例 142/142、逐操作 294 项（141/141 op）、文档代码块 3 篇 39 块、
+网格数据 28 项、真机运行时 68 项、插件安装/卸载 52 项、界面检查 19 项；
+离线网格内核 36 项、端到端 46 项、替身运行时 61 项、文档示例 198 项。
 GitHub Actions 使用 Blender **5.3.0** 与 **4.5.9 LTS**（Python 3.11）的矩阵。
 
 ### 5.4 它有多快
