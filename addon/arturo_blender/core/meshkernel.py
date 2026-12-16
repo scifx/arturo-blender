@@ -850,43 +850,6 @@ def join_meshes(parts: Sequence[tuple[Sequence[Sequence[float]],
     return out_verts, out_faces
 
 
-def split_islands(verts: Sequence[Sequence[float]], faces: Sequence[Sequence[int]]):
-    """按连通关系把网格拆成一座座岛，每座自带紧凑的点表。
-
-    回的是 `[(点, 面), ...]`，按「最小面下标」排序 —— 这样同一个网格
-    拆出来的顺序每次都一样，脚本里拿编号取第几块才靠得住。
-    """
-    by_vert: dict[int, list[int]] = {}
-    for fi, f in enumerate(faces):
-        for v in f:
-            by_vert.setdefault(v, []).append(fi)
-    seen: set[int] = set()
-    groups: list[set[int]] = []
-    for start in range(len(faces)):
-        if start in seen:
-            continue
-        grp = {start}
-        seen.add(start)
-        stack = [start]
-        while stack:
-            fi = stack.pop()
-            for v in faces[fi]:
-                for nb in by_vert.get(v, ()):
-                    if nb not in seen:
-                        seen.add(nb)
-                        grp.add(nb)
-                        stack.append(nb)
-        groups.append(grp)
-
-    out = []
-    for grp in sorted(groups, key=min):
-        used = sorted({v for fi in grp for v in faces[fi]})
-        remap = {old: new for new, old in enumerate(used)}
-        out.append(([list(verts[i]) for i in used],
-                    [tuple(remap[v] for v in faces[fi]) for fi in sorted(grp)]))
-    return out
-
-
 def bisect(verts: list[list[float]], faces: list[tuple],
            point: Sequence[float], normal: Sequence[float],
            prov: dict | None = None):

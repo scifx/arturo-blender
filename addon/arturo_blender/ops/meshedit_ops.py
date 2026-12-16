@@ -1598,45 +1598,169 @@ def mesh_join(objects, name=None, weld=None):
 def mesh_separate(object, name=None):  # noqa: A002
     """一个物体 → 一批物体。这是「单物体」散回「数组流」的入口。
 
-    按连通关系拆：顶点连在一起的算一块。只有一块就原样还回去（还是列表，
-    这样下游不用分情况写）。拆出来的顺序按「最小面下标」固定，
-    所以脚本里拿编号取第几块是稳的。
+    **底层是 Blender 原生的** ``bpy.ops.mesh.separate(type='LOOSE')`` ——
+    进编辑模式、全选、交给 Blender 拆，再退出。以前这里是自己在 Python 里
+    按连线求连通块、再一块块重建网格，几万面就要卡上好几秒；原生那条路
+    是 C 代码一次算完，而且材质、UV、顶点组、形态键、父子层级、
+    ``matrix_parent_inverse`` 全由 Blender 自己搬，不会漏也不会错。
+
+    只有一块就原样还回去（还是列表，这样下游不用分情况写）。
+    返回顺序：**原物体排在第一个**，其余按 Blender 新建的顺序跟在后面。
     """
     ob = _bl.resolve_object(object)
-    verts, _edges, faces = _bl.read_mesh(ob)
-    islands = mk.split_islands(verts, faces)
-    if len(islands) <= 1:
-        return [_bl.obj_info(ob)]
+    if getattr(ob, "type", "MESH") != "MESH":
+        raise OpError("no_mesh", name=ob.name)
 
+    b = _bl.bpy()
+    context = b.context
+    view_layer = context.view_layer
+    before = {item.name for item in b.data.objects}
+    original_active = getattr(view_layer.objects, "active", None)
+    original_mode = getattr(context, "mode", "OBJECT")
+    original_selection = {}
+    for item in list(view_layer.objects):
+        try:
+            original_selection[item.name] = bool(item.select_get())
+        except Exception:  # noqa: BLE001
+            pass
+    entered_edit = False
+
+    try:
+        if original_mode != "OBJECT":
+            b.ops.object.mode_set(mode="OBJECT")
+        # 多物体编辑模式下 separate 会连带拆别的物体 —— 先把选区收窄到一个。
+        for item in list(view_layer.objects):
+            try:
+                item.select_set(False)
+            except Exception:  # noqa: BLE001
+                pass
+        ob.select_set(True)
+        view_layer.objects.active = ob
+        b.ops.object.mode_set(mode="EDIT")
+        entered_edit = True
+        b.ops.mesh.select_all(action="SELECT")
+        result = b.ops.mesh.separate(type="LOOSE")
+        # 只有一块时 Blender 返回 CANCELLED —— 那不是失败，是「没什么可拆的」。
+        if "FINISHED" not in result and "CANCELLED" not in result:
+            raise RuntimeError(f"Blender 返回 {result}")
+        b.ops.object.mode_set(mode="OBJECT")
+        entered_edit = False
+    except OpError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise OpError("blender_error", detail=f"{ob.name} 分离失败：{exc}") from exc
+    finally:
+        if entered_edit:
+            try:
+                b.ops.object.mode_set(mode="OBJECT")
+            except Exception:  # noqa: BLE001
+                pass
+        for item in list(view_layer.objects):
+            try:
+                item.select_set(original_selection.get(item.name, False))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            view_layer.objects.active = original_active
+        except Exception:  # noqa: BLE001
+            pass
+
+    created = [item for item in b.data.objects if item.name not in before]
+    _bl.clear_selection(ob.name)      # 拓扑变了，缓存的编号不能再信
     base = name or (ob.name + "_###")
     if "#" not in base:
         base += "_###"
-    out = []
-    for i, (iv, iff) in enumerate(islands, start=1):
-        if i == 1:
-            _bl.clear_selection(ob.name)
-            _bl.write_mesh(ob, iv, [], iff, prov={"verts": [], "faces": []})
-            ob.name = _bl.numbered(base, i)
-            out.append(_bl.obj_info(ob))
-            continue
-        new = _bl.new_mesh_object(_bl.numbered(base, i), iv, [], iff)
-        if getattr(ob, "parent", None) is not None:
-            new.parent = ob.parent
-            parent_inverse = getattr(ob, "matrix_parent_inverse", None)
-            if parent_inverse is not None:
-                try:
-                    new.matrix_parent_inverse = parent_inverse.copy()
-                except Exception:  # noqa: BLE001
-                    new.matrix_parent_inverse = parent_inverse
-        new.location = tuple(ob.location)
-        new.rotation_euler = tuple(ob.rotation_euler)
-        new.scale = tuple(ob.scale)
+    parts = [ob] + created
+    for index, item in enumerate(parts, start=1):
         try:
-            _bl.bpy().context.view_layer.update()
+            item.name = _bl.numbered(base, index)
         except Exception:  # noqa: BLE001
             pass
-        out.append(_bl.obj_info(new))
-    return out
+        _bl.clear_selection(item.name)
+    try:
+        context.view_layer.update()
+    except Exception:  # noqa: BLE001
+        pass
+    return [_bl.obj_info(item) for item in parts]
+
+
+# ------------------------------------------------------------- 转为网格
+#: 原生 convert 认这些类型。EMPTY / 灯光 / 摄像机没有可求值的网格数据，
+#: Blender 对它们只打一行警告就返回 FINISHED —— 所以在这里先挡下来报错。
+CONVERTIBLE_TYPES = ("MESH", "CURVE", "SURFACE", "FONT", "META", "CURVES")
+
+
+def _convert_one(ob) -> None:
+    """把一个物体原地转成网格（原生 ``bpy.ops.object.convert``）。"""
+    b = _bl.bpy()
+    context = b.context
+    view_layer = context.view_layer
+    original_active = getattr(view_layer.objects, "active", None)
+    original_mode = getattr(context, "mode", "OBJECT")
+    original_selection = {}
+    for item in list(view_layer.objects):
+        try:
+            original_selection[item.name] = bool(item.select_get())
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if original_mode != "OBJECT":
+            b.ops.object.mode_set(mode="OBJECT")
+        for item in list(view_layer.objects):
+            try:
+                item.select_set(False)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            ob.select_set(True)
+        except Exception as exc:  # noqa: BLE001
+            raise OpError("blender_error",
+                          detail=f"{ob.name} 选不中，转换要求物体可选且没被隐藏：{exc}") from exc
+        view_layer.objects.active = ob
+        result = b.ops.object.convert(target="MESH")
+        if "FINISHED" not in result:
+            raise RuntimeError(f"Blender 返回 {result}")
+    finally:
+        for item in list(view_layer.objects):
+            try:
+                item.select_set(original_selection.get(item.name, False))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            view_layer.objects.active = original_active
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@op("mesh.toMesh",
+    args=(A("objects", "objects", "物体，一个或一批；曲线 / 文本 / 曲面 / 元球都行"),),
+    returns="any",
+    doc="转为网格：把曲线、文本、曲面、元球这些「有网格但还不是网格」的物体转成真正的网格，之后才能挤出、倒角、加修改器；已经是网格的物体只应用修改器",
+    examples=('创建文本.名称: "字" "ARTURO" 0.6 [0 0 1] | 转为网格 | 全选.面 | 挤出 0.2',))
+def mesh_to_mesh(objects):
+    """曲线的「不要改动原物体」是做不到的 —— 原生 convert 原地换数据。
+
+    所以这个词**原地**改：名字、变换、父子、集合归属、材质全都留在原物体上，
+    返回的还是同一批物体的字典，管道能接着往下走。
+
+    已经是网格的物体不报错：原生 convert 对它们等于「应用掉修改器」，
+    顺手就用，不必先分情况。摄像机、灯光、空物体没有网格可求值，
+    会直接报 `bad_type`，而不是默默什么都不做。
+    """
+    def one(ob):
+        kind = getattr(ob, "type", "MESH")
+        if kind not in CONVERTIBLE_TYPES:
+            raise OpError("bad_type", op="mesh.toMesh", param="objects",
+                          expect=" / ".join(CONVERTIBLE_TYPES),
+                          got=f"{ob.name} 是 {kind}")
+        _convert_one(ob)
+        if getattr(ob, "type", "MESH") != "MESH":
+            raise OpError("blender_error",
+                          detail=f"{ob.name} 转换后仍然是 {getattr(ob, 'type', '?')}")
+        _bl.clear_selection(ob.name)
+        return _bl.obj_info(ob)
+
+    return _bl.fan_out(objects, one)
 
 
 # ------------------------------------------------------------- 层级转换

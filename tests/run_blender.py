@@ -115,6 +115,8 @@ def main() -> int:
         ("16-实机对账.art", "zh-Hans"),
         ("17-火箭闭环.art", "zh-Hans"),
         ("18-海巡搜救直升机.art", "zh-Hans"),
+        ("19-矢量与矩阵.art", "zh-Hans"),
+        ("20-批量数学驱动网格.art", "zh-Hans"),
     ]
 
     for name, locale in examples:

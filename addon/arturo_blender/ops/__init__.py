@@ -12,6 +12,7 @@ from . import (  # noqa: F401
     constraint_ops,
     event_ops,
     material_ops,
+    math_ops,
     mesh_ops,
     meshedit_ops,
     modifier_ops,
@@ -24,6 +25,6 @@ from . import (  # noqa: F401
 
 __all__ = [
     "sys_ops", "scene_ops", "io_ops", "mesh_ops", "meshedit_ops",
-    "modifier_ops", "material_ops", "anim_ops", "render_ops", "event_ops",
-    "constraint_ops", "physics_ops",
+    "modifier_ops", "material_ops", "math_ops", "anim_ops", "render_ops",
+    "event_ops", "constraint_ops", "physics_ops",
 ]

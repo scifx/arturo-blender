@@ -232,7 +232,13 @@ def cleanup_public_example(label: str) -> None:
         bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def run_source(source: str, name: str, timeout: float = 45.0):
+# 单条示例的超时只是「卡死」的兜底，不是性能断言。渲染那条（渲染静帧）在没有
+# 显卡的机器上要等 EEVEE 第一次编译着色器，软件渲染（llvmpipe）会花到一分钟，
+# 45 秒会把「慢」误判成「挂」。给足时间，真挂了照样会被抓住。
+EXAMPLE_TIMEOUT_SECONDS = 180.0
+
+
+def run_source(source: str, name: str, timeout: float = EXAMPLE_TIMEOUT_SECONDS):
     run = SERVICE.run_source(source, locale="zh-Hans", name=name)
     started = time.monotonic()
     while run.running and time.monotonic() - started < timeout:
@@ -269,8 +275,8 @@ def main() -> int:
         examples = list(spec.get("examples") or [])
         check(len(examples) == 1, f"runtime.{key} must have exactly one example, got {len(examples)}")
         checks.append((f"runtime.{key}", examples[0]))
-    check(len(public) == 119 and len(runtime) == 4 and len(checks) == 123,
-          f"expected 119 ops + 4 runtime words = 123 examples; got {len(public)} + {len(runtime)} = {len(checks)}")
+    check(len(public) == 138 and len(runtime) == 4 and len(checks) == 142,
+          f"expected 138 ops + 4 runtime words = 142 examples; got {len(public)} + {len(runtime)} = {len(checks)}")
 
     # Instrument the interpreter's operation dispatch for the duration of this
     # audit. A zero exit code is insufficient: Arturo can successfully parse a
@@ -280,6 +286,7 @@ def main() -> int:
     SERVICE.start(locale="zh-Hans")
     failures: list[tuple[str, int | None, str, list[str]]] = []
     try:
+        total = len(checks)
         for index, (label, example) in enumerate(checks, 1):
             reset_fixture()
             prepare_public_example(label)
@@ -518,10 +525,10 @@ def main() -> int:
                 else:
                     reason = postcondition_error
                 failures.append((label, rc, reason, lines))
-                print(f"  ✗ {index:03d}/123 {label}: {reason} ({elapsed:.2f}s)",
+                print(f"  ✗ {index:03d}/{total:03d} {label}: {reason} ({elapsed:.2f}s)",
                       flush=True)
             else:
-                print(f"  ✓ {index:03d}/123 {label} ({elapsed:.2f}s)", flush=True)
+                print(f"  ✓ {index:03d}/{total:03d} {label} ({elapsed:.2f}s)", flush=True)
 
     finally:
         SERVICE.stop()

@@ -71,6 +71,9 @@ for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
   run "  示例端到端"    "$BIN" -b --factory-startup --python tests/run_blender.py
   run "  词汇示例执行"  "$BIN" -b --factory-startup --python tests/run_vocab_examples.py
   run "  逐操作覆盖"    "$BIN" -b --factory-startup --python tests/run_blender_ops.py
+  # 文档里的 ```arturo 代码块按篇首尾相接真跑一遍。语法体检看不出「词用错、
+  # 物体不存在、参数形状不对」，这些只有真跑才暴露。
+  run "  文档代码块执行"  "$BIN" -b --factory-startup --python tests/run_docs.py
   run "  网格数据保全"  "$BIN" -b --factory-startup --python tests/run_blender_mesh_data.py
   run "  运行时行为"    "$BIN" -b --factory-startup --python tests/run_embedded.py
   run "  插件安装/卸载" "$BIN" -b --factory-startup --python tests/run_blender_addon.py
