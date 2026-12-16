@@ -1,0 +1,4 @@
+print to :string 1.5
+print to :integer "7"
+print to :floating "1.25"
+print type to :string 1

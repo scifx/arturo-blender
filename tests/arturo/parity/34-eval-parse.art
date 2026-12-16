@@ -1,0 +1,2 @@
+print parse "1 + 2"
+print render @[1 + 1]

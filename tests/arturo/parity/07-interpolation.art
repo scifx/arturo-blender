@@ -1,0 +1,2 @@
+n: 3
+print ~"n=|n| 二倍=|n * 2| 名字=|to :string n|"

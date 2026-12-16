@@ -1,0 +1,6 @@
+f: $[x :integer][
+    x * 2
+]
+print f 3
+g: function [x :integer][ return x + 1 ]
+print g 4

@@ -1,0 +1,4 @@
+p: #[n: "x"]
+p\n: "y"
+print p\n
+print p

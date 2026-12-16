@@ -1,0 +1,6 @@
+f: $[x][
+    return @[x x * 2]
+]
+r: f 3
+print r
+print r\0

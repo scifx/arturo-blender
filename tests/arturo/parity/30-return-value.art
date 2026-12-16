@@ -1,0 +1,6 @@
+f: $[x][
+    if x > 0 [ return "pos" ]
+    "neg"
+]
+print f 1
+print f -1
