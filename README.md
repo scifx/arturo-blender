@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-4.5%20LTS%20%7C%205.3-orange.svg)](https://www.blender.org/)
 [![tests](https://img.shields.io/badge/最近完整门禁-17%2F17%20通过-brightgreen.svg)](#5-跑起来)
-[![status](https://img.shields.io/badge/版本-0.4.16-lightgrey.svg)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/版本-0.4.17-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -190,9 +190,13 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 仓库自带替身 `bpy`（`tests/fakebpy/bpy.py`），整条链路可以在终端里跑通：
 
 ```bash
-python3 tests/run_offline.py     # 示例端到端 + 场景断言       44 项
-python3 tests/run_embedded.py    # 界面不卡 / 停得下来 / 超时语义   59 项
-python3 tools/check_vocab.py     # 词表体检
+python3 tests/run_offline.py      # 示例端到端 + 场景断言           46 项
+python3 tests/run_embedded.py     # 界面不卡 / 停得下来 / 超时语义   61 项
+python3 tools/check_vocab.py      # 词表体检
+python3 tests/check_examples.py   # 词典例子 + 文档代码块的静态检查  198 项
+python3 tests/check_arturo_dialect.py   # 方言自查（try? / <= / => / 负数实参…）
+python3 tools/audit_pyart_parity.py     # pyart 对「原生 Arturo 基准」跑 41 条语料
+python3 tools/audit_batch.py --verify docs/提案-原语统一.md   # 批量矩阵与实现同步
 ```
 
 **三条命令零外部依赖** —— 不用装 Blender，也不用装 arturo：解释器随包、bpy 用替身。
@@ -231,14 +235,17 @@ xvfb-run -a $B --factory-startup -noaudio --python tests/run_blender_ui.py
 BLENDER_BIN=/path/to/blender-5.3 BLENDER_BIN2=/path/to/blender-4.5 bash tests/gate.sh
 ```
 
-`gate.sh` 在 Blender 与 Xvfb 可用时会跑 9 个离线检查和 9 个真机阶段，共 18 个阶段。
-最近一次完整门禁 18/18 全过；要验证当前工作区，请按上方命令重新运行，断言数可能随代码变化。
-真机阶段各管一件事：
+`gate.sh` 在 Blender 与 Xvfb 可用时会跑 12 个离线检查和 9 个真机阶段，共 21 个阶段。
+最近一次完整门禁 21/21 全过；要验证当前工作区，请按上方命令重新运行，断言数可能随代码变化。
+各阶段各管一件事：
 
 | 阶段 | 管什么 | 为什么单独存在 |
 | --- | --- | --- |
 | `run_blender.py` | 全部示例在真 Blender 上跑出场景（99 项） | 验证解释器 → 工作线程 → 主线程 → bpy，并检查示例 18 的渲染 PNG |
 | `run_blender_ops.py` | **141 个注册 op 一个不落**地调用（逐项断言数见测试输出），并检查关键几何结果 | 示例走不到全部；结尾有覆盖率闸门，新增 op 不写用例直接判失败 |
+| `check_arturo_dialect.py` | 六条方言规则扫全部 `.art` 与文档代码块（`try?`、`<=`、`=>`、`(…)\字段`、范围下标、负数实参） | 这些写法 pyart 吃得下、原生 Arturo 吃不下；用户会拿去原生 CLI 跑 |
+| `audit_pyart_parity.py` | 41 条语料两个引擎对跑（有 `ARTURO_BIN` 时实时，否则对原生基准） | 插件跑 pyart，用户可能跑原生；差异必须是被看过、写清了的 |
+| `audit_batch.py --verify` | 文档里那张 141 词的批量矩阵与注册表逐字比对 | 分类是结论不是事实，会随实现变；表格不能手改 |
 | `run_docs.py` | 把 `docs/` 里标了 arturo 的代码块按篇首尾相接真跑一遍（3 篇 39 块） | 语法体检看不出「词用错、物体不存在、参数形状不对」；文档是用户照抄的东西，必须真跑得通 |
 | `run_blender_mesh_data.py` | UV、顶点组、材质、形态键等随网格编辑保全（28 项） | 只看点面数量不够，必须核对 Blender 真实数据 |
 | `run_embedded.py` | 不卡界面、停得下来、慢操作不被超时误杀（67 项） | 线程/调度语义需要在真机上验证 |
