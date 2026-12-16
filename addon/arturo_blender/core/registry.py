@@ -31,6 +31,8 @@ TYPE_TO_ART = {
     "bool": ":logical",
     "vec3": ":block",
     "vec2": ":block",
+    "vectors": ":block",
+    "matrices": ":block",
     "ints": ":block :integer",
     "numbers": ":block :integer :floating",
     "positions": ":block",
@@ -52,6 +54,8 @@ TYPE_TO_ART_OPT = {
     "bool": "",  # 布尔属性写成 .平滑 即可，无需值
     "vec3": ":block",
     "vec2": ":block",
+    "vectors": ":block",
+    "matrices": ":block",
     "ints": ":block",
     "numbers": ":block",
     "positions": ":block",
@@ -215,6 +219,11 @@ def coerce(value: Any, ptype: str, pname: str, op_id: str) -> Any:
         return None
     if ptype in ("vec3", "vec2", "color", "ints", "numbers"):
         value = fuse_signs(value)
+    elif ptype in ("vectors", "matrices"):
+        # 一个 `[x y z]` 或一批 `[[x y z] ...]`、一个 4x4 或一批 4x4 都收。
+        # 负号在**嵌套** block 里不会被词法粘回去（`[[0 0 -1]]` 里的 `-1`
+        # 会变成两个记号），所以这里必须递归修一遍。
+        value = _fuse_nested_signs(value)
     elif ptype == "positions":
         value = _fuse_nested_signs(value)
     try:

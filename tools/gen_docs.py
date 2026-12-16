@@ -69,6 +69,7 @@ TYPE_ZH = {
     "objects": "一批物体", "object": "物体", "string": "文本", "int": "整数",
     "number": "数字", "bool": "开关", "block": "列表", "dict": "字典",
     "any": "任意", "vector": "三个数", "positions": "坐标或坐标表", "color": "颜色",
+    "vectors": "矢量或矢量表", "matrices": "矩阵或矩阵表",
 }
 
 

@@ -22,6 +22,16 @@
      [0 0 0 1]]
 
 最后一行是 [0 0 0 1]，也就是仿射变换 —— 平移在第四列。
+
+**这些词全都收「一个或一批」**，跟 `移动` / `旋转` / `缩放` 一个规矩：
+
+* 给一个还算一个（返回值的形状跟以前一样）；
+* 给一批（``[[x y z] [x y z] …]`` / 一批 4x4）就算一批，返回一批；
+* 一边一个、一边一批会自动广播 —— 所以「同一根轴转一整排方向」
+  就是 ``绕轴转 方向表 [0 0 1] 90``，不必自己 loop。
+
+为什么值得做批量：一次调用就有一次跨线程往返 + 一次值转换（千分之几秒），
+几千个矢量 loop 一圈能到秒级；树莓那么多次，不如一次算完。
 """
 
 from __future__ import annotations
@@ -34,42 +44,180 @@ from . import _bl
 ZERO = 1e-12
 
 
-# --------------------------------------------------------------- 取值校验
+# --------------------------------------------------------------- 单值校验
+def _is_num(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _num(value, op_id: str, param: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _is_num(value):
         raise OpError("bad_type", op=op_id, param=param,
-                      expect="一个数字", got=repr(value))
+                      expect="一个数字（或一批数字）", got=repr(value))
     return float(value)
 
 
-def _vec(value, op_id: str, param: str) -> list[float]:
-    """把 ``[x y z]`` / ``{x: .. y: .. z: ..}`` 统一成三个浮点数。"""
+def _keep(value, op_id: str, param: str):
+    """校验是数字，但**原样保留 int / float** —— 整数进整数出，打印才干净。"""
+    if not _is_num(value):
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="一个数字（或一批数字）", got=repr(value))
+    return value
+
+
+def _vec3(value, op_id: str, param: str) -> list[float]:
+    """一个 ``[x y z]`` / ``{x: .. y: .. z: ..}`` → 三个数（int 保持 int）。"""
     if isinstance(value, dict):
         value = [value.get("x", 0.0), value.get("y", 0.0), value.get("z", 0.0)]
     if isinstance(value, (list, tuple)) and len(value) == 3:
-        return [_num(c, op_id, param) for c in value]
+        return [_keep(c, op_id, param) for c in value]
     raise OpError("bad_type", op=op_id, param=param,
                   expect="三个数的矢量 [x y z]", got=repr(value))
 
 
-def _mat(value, op_id: str, param: str) -> list[list[float]]:
-    """四行四列的矩阵；行数/列数不对就说清楚是哪一条不对。"""
+def _mat4(value, op_id: str, param: str) -> list[list[float]]:
+    """一个四行四列的矩阵。"""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         raise OpError("bad_type", op=op_id, param=param,
                       expect="四行四列的矩阵（4 个 block，每个 4 个数）",
                       got=repr(value))
-    rows = []
-    for row in value:
-        if not isinstance(row, (list, tuple)) or len(row) != 4:
+    return [_vec_row(row, op_id, param) for row in value]
+
+
+def _vec_row(row, op_id: str, param: str) -> list[float]:
+    if not isinstance(row, (list, tuple)) or len(row) != 4:
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="每行四个数", got=repr(row))
+    return [_keep(c, op_id, param) for c in row]
+
+
+def _looks_like_row(value) -> bool:
+    return (isinstance(value, (list, tuple)) and len(value) == 4
+            and all(_is_num(c) for c in value))
+
+
+# --------------------------------------------------------------- 批量拆包
+def _vec_items(value, op_id: str, param: str) -> tuple[list, bool]:
+    """「一个矢量」或「一批矢量」→ (列表, 是不是一批)。"""
+    if isinstance(value, dict):
+        return ([_vec3(value, op_id, param)], False)
+    if _is_num(value):
+        return ([_broadcast_vec(value, op_id, param)], False)
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return ([], True)                      # 空批次 = 什么都不算
+        if len(value) == 3 and all(_is_num(c) for c in value):
+            return ([_vec3(value, op_id, param)], False)
+        items = []
+        for index, item in enumerate(value, 1):
+            if not isinstance(item, (list, tuple, dict)) or (
+                    isinstance(item, (list, tuple)) and len(item) != 3):
+                raise OpError("bad_type", op=op_id, param=param,
+                              expect="三个数的矢量 [x y z]，或者一批这样的矢量",
+                              got=f"第 {index} 个是 {item!r}")
+            items.append(_vec3(item, op_id, param))
+        return (items, True)
+    raise OpError("bad_type", op=op_id, param=param,
+                  expect="三个数的矢量 [x y z]，或者一批这样的矢量",
+                  got=repr(value))
+
+
+def _broadcast_vec(value, op_id: str, param: str) -> list[float]:
+    """写一个数字就当三轴一样 —— 跟 `vec3` 的老规矩保持一致。"""
+    n = _num(value, op_id, param)
+    return [n, n, n]
+
+
+def _mat_items(value, op_id: str, param: str) -> tuple[list, bool]:
+    """「一个 4x4」或「一批 4x4」→ (列表, 是不是一批)。
+
+    靠**第四层有没有数字**分辨：单个矩阵是「4 个数字行」，
+    一批矩阵是「每个元素自己又是 4 行」，所以一批哪怕正好 4 个也不会看错。
+    """
+    if not isinstance(value, (list, tuple)):
+        raise OpError("bad_type", op=op_id, param=param,
+                      expect="四行四列的矩阵，或者一批这样的矩阵",
+                      got=repr(value))
+    if len(value) == 4 and all(_looks_like_row(row) for row in value):
+        return ([_mat4(value, op_id, param)], False)
+    if not value:
+        return ([], True)                          # 空批次 = 什么都不算
+    items = []
+    for index, item in enumerate(value, 1):
+        try:
+            items.append(_mat4(item, op_id, param))
+        except OpError as exc:
             raise OpError("bad_type", op=op_id, param=param,
-                          expect="每行四个数", got=repr(row))
-        rows.append([_num(c, op_id, param) for c in row])
-    return rows
+                          expect="四行四列的矩阵，或者一批这样的矩阵",
+                          got=f"第 {index} 个是 {item!r}") from exc
+    return (items, True)
+
+
+def _num_items(value, op_id: str, param: str) -> tuple[list, bool]:
+    """「一个数字」或「一批数字」→ (列表, 是不是一批)。
+
+    `numbers` 类型的参数经 `coerce` 之后单个数字也会变成 ``[2.0]``，
+    所以长度为 1 的列表按「一个」处理，这样 `矢量乘 点们 2` 才是广播。
+    """
+    if _is_num(value):
+        return ([float(value)], False)
+    if isinstance(value, (list, tuple)):
+        nums = [_num(v, op_id, param) for v in value]
+        if len(nums) == 1:
+            return (nums, False)
+        return (nums, True)
+    raise OpError("bad_type", op=op_id, param=param,
+                  expect="一个数字，或者一批数字", got=repr(value))
+
+
+def _batch_len(op_id: str, operands) -> tuple[int, bool]:
+    """这一批要算几次：成批的那几个长度必须一致，单个的自动广播。"""
+    batches = [(len(items), per_item)
+               for items, per_item in operands if per_item]
+    sizes = sorted({size for size, _flag in batches})
+    if len(sizes) > 1:
+        raise OpError("bad_type", op=op_id, param="batch",
+                      expect="几批数量一样，或者一边只给一个（自动广播）",
+                      got=" / ".join(str(size) for size in sizes))
+    if sizes:
+        return sizes[0], True
+    return 1, False
+
+
+def _at(items, per_item: bool, index: int):
+    return items[index] if per_item else items[0]
+
+
+def _shape(out: list, batched: bool):
+    """一个进一个出，一批进一批出 —— 跟 `shaped()` 是同一个规矩。"""
+    return out if batched else out[0]
+
+
+def _apply(op_id: str, operands, work, param: str = "vector"):
+    """把「一个或一批」的操作数配好对，逐项调用 ``work``。"""
+    count, batched = _batch_len(op_id, operands)
+    out = []
+    for index in range(count):
+        args = [_at(items, per_item, index) for items, per_item in operands]
+        try:
+            out.append(work(*args))
+        except OpError as exc:
+            if not batched:
+                raise
+            raise OpError("bad_type", op=op_id, param=param,
+                          expect=f"第 {index + 1} 项也能算",
+                          got=str(exc.ctx.get("got") or exc.code)) from exc
+    return _shape(out, batched)
 
 
 # --------------------------------------------------------------- 标量工具
-def _clean(x: float) -> float:
-    """收掉 ``-0.0`` 和浮点毛刺：打印出来是 ``0.0`` 而不是 ``-1e-17``。"""
+def _clean(x):
+    """收掉 ``-0.0`` 和浮点毛刺：打印出来是 ``0.0`` 而不是 ``-1e-17``。
+
+    整数原样返回 —— `矢量加 [1 2 3] [4 5 6]` 打印出来是 ``[5 7 9]`` 而不是
+    ``[5.0 7.0 9.0]``；一旦除了、开了方就自然是浮点。
+    """
+    if isinstance(x, int):
+        return x
     value = round(float(x), 6)
     return 0.0 if abs(value) < 1e-9 else value
 
@@ -199,249 +347,287 @@ def _transform_point(m, point) -> list[float]:
 
 # ================================================================= 矢量
 @op("vec.add",
-    args=(A("vector", "vec3", "第一个矢量 [x y z]"),
-          A("other", "vec3", "第二个矢量")),
-    returns="block",
-    doc="矢量加：两个矢量逐分量相加",
+    args=(A("vector", "vectors", "第一个矢量 [x y z]，也可以是一批这样的矢量"),
+          A("other", "vectors", "第二个矢量，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="矢量加：两个矢量逐分量相加；给一个还算一个，给一批算一批",
     examples=("矢量加 [0 0 1] [0 1 0] | print",))
 def vec_add(vector, other):
     """分量相加。挪物体用 `移动`，这里只是把两个数对算成一个。"""
-    a = _vec(vector, "vec.add", "vector")
-    b = _vec(other, "vec.add", "other")
-    return _vec_out(a[i] + b[i] for i in range(3))
+    return _apply("vec.add",
+                  [_vec_items(vector, "vec.add", "vector"),
+                   _vec_items(other, "vec.add", "other")],
+                  lambda a, b: _vec_out(a[i] + b[i] for i in range(3)))
 
 
 @op("vec.sub",
-    args=(A("vector", "vec3", "被减的矢量 [x y z]"),
-          A("other", "vec3", "减去的矢量")),
-    returns="block",
-    doc="矢量减：逐分量相减，也就是从第一个指向第二个的位移",
+    args=(A("vector", "vectors", "被减的矢量 [x y z]，也可以是一批"),
+          A("other", "vectors", "减去的矢量，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="矢量减：逐分量相减，也就是从第一个指向第二个的位移；支持一个或一批",
     examples=("矢量减 [2 0 0] [0 1 0] | print",))
 def vec_sub(vector, other):
     """`矢量减 起点 终点` 得到的是从起点指向终点的位移。"""
-    a = _vec(vector, "vec.sub", "vector")
-    b = _vec(other, "vec.sub", "other")
-    return _vec_out(a[i] - b[i] for i in range(3))
+    return _apply("vec.sub",
+                  [_vec_items(vector, "vec.sub", "vector"),
+                   _vec_items(other, "vec.sub", "other")],
+                  lambda a, b: _vec_out(a[i] - b[i] for i in range(3)))
 
 
 @op("vec.scale",
-    args=(A("vector", "vec3", "矢量 [x y z]"),
-          A("factor", "number", "乘上去的数字")),
-    returns="block",
-    doc="矢量乘：矢量乘一个数字，方向和长度一起缩放",
+    args=(A("vector", "vectors", "矢量 [x y z]，也可以是一批"),
+          A("factor", "numbers", "乘上去的数字，也可以是一批数字（一边一个会自动广播）")),
+    returns="any",
+    doc="矢量乘：矢量乘一个数字，方向和长度一起缩放；支持一个或一批，倍数也能给一批",
     examples=("矢量乘 [1 2 3] 2 | print",))
 def vec_scale(vector, factor):
     """负数就是把方向翻过来，0 把矢量压成一个点。"""
-    a = _vec(vector, "vec.scale", "vector")
-    k = _num(factor, "vec.scale", "factor")
-    return _vec_out(c * k for c in a)
+    return _apply("vec.scale",
+                  [_vec_items(vector, "vec.scale", "vector"),
+                   _num_items(factor, "vec.scale", "factor")],
+                  lambda a, k: _vec_out(c * k for c in a))
 
 
 @op("vec.dot",
-    args=(A("vector", "vec3", "第一个矢量 [x y z]"),
-          A("other", "vec3", "第二个矢量")),
-    returns="number",
-    doc="点乘：返回一个数字；为 0 说明两个方向垂直，为负说明夹角超过 90 度",
+    args=(A("vector", "vectors", "第一个矢量 [x y z]，也可以是一批"),
+          A("other", "vectors", "第二个矢量，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="点乘：返回一个数字；为 0 说明两个方向垂直，为负说明夹角超过 90 度；支持一个或一批",
     examples=("点乘 [1 0 0] [0 0 1] | print",))
 def vec_dot(vector, other):
     """等于 `模长 a × 模长 b × cos 夹角`，所以点乘能直接判断朝向关系。"""
-    a = _vec(vector, "vec.dot", "vector")
-    b = _vec(other, "vec.dot", "other")
-    return _clean(_dot(a, b))
+    return _apply("vec.dot",
+                  [_vec_items(vector, "vec.dot", "vector"),
+                   _vec_items(other, "vec.dot", "other")],
+                  lambda a, b: _clean(_dot(a, b)))
 
 
 @op("vec.cross",
-    args=(A("vector", "vec3", "第一个矢量 [x y z]"),
-          A("other", "vec3", "第二个矢量")),
-    returns="block",
-    doc="叉乘：得到同时垂直于两个输入的新矢量，长度是两个矢量张成的平行四边形面积",
+    args=(A("vector", "vectors", "第一个矢量 [x y z]，也可以是一批"),
+          A("other", "vectors", "第二个矢量，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="叉乘：得到同时垂直于两个输入的新矢量，长度是两矢量张成的平行四边形面积；支持一个或一批",
     examples=("叉乘 [1 0 0] [0 1 0] | print",))
 def vec_cross(vector, other):
     """右手定则：`叉乘 X Y` 得到 Z。两个方向平行时结果是零矢量。"""
-    a = _vec(vector, "vec.cross", "vector")
-    b = _vec(other, "vec.cross", "other")
-    return _vec_out(_cross(a, b))
+    return _apply("vec.cross",
+                  [_vec_items(vector, "vec.cross", "vector"),
+                   _vec_items(other, "vec.cross", "other")],
+                  lambda a, b: _vec_out(_cross(a, b)))
 
 
 @op("vec.length",
-    args=(A("vector", "vec3", "矢量 [x y z]"),),
-    returns="number",
-    doc="模长：矢量有多长，等于三个分量平方和开根号",
+    args=(A("vector", "vectors", "矢量 [x y z]，也可以是一批"),),
+    returns="any",
+    doc="模长：矢量有多长，等于三个分量平方和开根号；给一批就还一批长度",
     examples=("模长 [3 4 0] | print",))
 def vec_length(vector):
     """一个数字。要单位方向请用 `归一`。"""
-    return _clean(_length(_vec(vector, "vec.length", "vector")))
+    return _apply("vec.length", [_vec_items(vector, "vec.length", "vector")],
+                  lambda a: _clean(_length(a)))
 
 
 @op("vec.normalize",
-    args=(A("vector", "vec3", "矢量 [x y z]"),),
-    returns="block",
-    doc="归一：保持方向不变，把长度压到 1；零矢量会报错，因为方向无从谈起",
+    args=(A("vector", "vectors", "矢量 [x y z]，也可以是一批"),),
+    returns="any",
+    doc="归一：保持方向不变，把长度压到 1；零矢量会报错，因为方向无从谈起；支持一个或一批",
     examples=("归一 [0 0 5] | print",))
 def vec_normalize(vector):
     """长度 1 的方向矢量。长度已经很小就报错，而不是悄悄返回零。"""
-    a = _vec(vector, "vec.normalize", "vector")
-    n = _length(a)
-    if n < ZERO:
-        raise OpError("bad_type", op="vec.normalize", param="vector",
-                      expect="非零矢量", got=str(a))
-    return _vec_out(c / n for c in a)
+    def one(a):
+        n = _length(a)
+        if n < ZERO:
+            raise OpError("bad_type", op="vec.normalize", param="vector",
+                          expect="非零矢量", got=str(a))
+        return _vec_out(c / n for c in a)
+
+    return _apply("vec.normalize", [_vec_items(vector, "vec.normalize", "vector")],
+                  one)
 
 
 @op("vec.lerp",
-    args=(A("vector", "vec3", "起点矢量 [x y z]"),
-          A("other", "vec3", "终点矢量"),
-          A("factor", "number", "0 到 1 之间的位置；0.5 就是正中")),
-    returns="block",
-    doc="矢量插值：在两个矢量之间按比例取一点，0 是起点、1 是终点",
-    examples=("插值 [0 0 0] [10 0 0] 0.25 | print",))
+    args=(A("vector", "vectors", "起点矢量 [x y z]，也可以是一批"),
+          A("other", "vectors", "终点矢量，也可以是一批（一边一个会自动广播）"),
+          A("factor", "numbers", "0 到 1 之间的位置；0.5 就是正中；也可以给一批")),
+    returns="any",
+    doc="矢量插值：在两个矢量之间按比例取一点，0 是起点、1 是终点；支持一个或一批",
+    examples=("矢量插值 [0 0 0] [10 0 0] 0.25 | print",))
 def vec_lerp(vector, other, factor):
     """比例可以超出 0~1（得到延长线上的点），这里不设上下限。"""
-    a = _vec(vector, "vec.lerp", "vector")
-    b = _vec(other, "vec.lerp", "other")
-    t = _num(factor, "vec.lerp", "factor")
-    return _vec_out(a[i] + (b[i] - a[i]) * t for i in range(3))
+    return _apply("vec.lerp",
+                  [_vec_items(vector, "vec.lerp", "vector"),
+                   _vec_items(other, "vec.lerp", "other"),
+                   _num_items(factor, "vec.lerp", "factor")],
+                  lambda a, b, t: _vec_out(a[i] + (b[i] - a[i]) * t
+                                           for i in range(3)))
 
 
 @op("vec.angle",
-    args=(A("vector", "vec3", "第一个矢量 [x y z]"),
-          A("other", "vec3", "第二个矢量")),
-    returns="number",
-    doc="夹角：两个方向之间的角度（度），0 到 180",
+    args=(A("vector", "vectors", "第一个矢量 [x y z]，也可以是一批"),
+          A("other", "vectors", "第二个矢量，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="夹角：两个方向之间的角度（度），0 到 180；支持一个或一批",
     examples=("夹角 [1 0 0] [0 1 0] | print",))
 def vec_angle(vector, other):
     """用点乘算 cos 再反解，比逐个分量算 atan2 稳。"""
-    a = _vec(vector, "vec.angle", "vector")
-    b = _vec(other, "vec.angle", "other")
-    la, lb = _length(a), _length(b)
-    if la < ZERO or lb < ZERO:
-        raise OpError("bad_type", op="vec.angle", param="vector",
-                      expect="两个非零矢量", got=f"{a} / {b}")
-    cos = max(-1.0, min(1.0, _dot(a, b) / (la * lb)))
-    return _clean(math.degrees(math.acos(cos)))
+    def one(a, b):
+        la, lb = _length(a), _length(b)
+        if la < ZERO or lb < ZERO:
+            raise OpError("bad_type", op="vec.angle", param="vector",
+                          expect="两个非零矢量", got=f"{a} / {b}")
+        cos = max(-1.0, min(1.0, _dot(a, b) / (la * lb)))
+        return _clean(math.degrees(math.acos(cos)))
+
+    return _apply("vec.angle",
+                  [_vec_items(vector, "vec.angle", "vector"),
+                   _vec_items(other, "vec.angle", "other")],
+                  one)
 
 
 @op("vec.parts",
-    args=(A("vector", "vec3", "矢量 [x y z]"),),
-    returns="dict",
-    doc="矢量分量：把三个数拆成名字，顺带给出模长",
+    args=(A("vector", "vectors", "矢量 [x y z]，也可以是一批"),),
+    returns="any",
+    doc="矢量分量：把三个数拆成名字，顺带给出模长；给一批就还一批字典",
     examples=("矢量分量 [3 4 0] | print",))
 def vec_parts(vector):
-    """给 `\\\\x` 这类字段读取用；直接按下标取也可以，看个人顺不顺手。"""
-    a = _vec(vector, "vec.parts", "vector")
-    return {"x": _clean(a[0]), "y": _clean(a[1]), "z": _clean(a[2]),
-            "length": _clean(_length(a))}
+    """给 `\\\\X` 这类字段读取用；直接按下标取也可以，看个人顺不顺手。"""
+    def one(a):
+        return {"x": _clean(a[0]), "y": _clean(a[1]), "z": _clean(a[2]),
+                "length": _clean(_length(a))}
+
+    return _apply("vec.parts", [_vec_items(vector, "vec.parts", "vector")], one)
 
 
 # ================================================================= 旋转
 @op("rot.axis",
-    args=(A("vector", "vec3", "要转的矢量 [x y z]"),
-          A("axis", "vec3", "绕哪根轴转；不用归一，内部会自己归一"),
-          A("angle", "number", "转多少度，右手定则（正数是逆时针）")),
-    returns="block",
-    doc="绕轴转：让一个矢量绕指定轴旋转，只改方向不改长度",
+    args=(A("vector", "vectors", "要转的矢量 [x y z]，也可以是一批"),
+          A("axis", "vectors", "绕哪根轴转；不用归一，内部会自己归一；也可以给一批"),
+          A("angle", "numbers", "转多少度，右手定则（正数是逆时针）；也可以给一批")),
+    returns="any",
+    doc="绕轴转：让一个矢量绕指定轴旋转，只改方向不改长度；支持一个或一批",
     examples=("绕轴转 [1 0 0] [0 0 1] 90 | print",))
 def rot_axis(vector, axis, angle):
     """罗德里格斯公式，等价于 Blender 的 `Matrix.Rotation`。"""
-    a = _vec(vector, "rot.axis", "vector")
-    ax = _vec(axis, "rot.axis", "axis")
-    if _length(ax) < ZERO:
-        raise OpError("bad_type", op="rot.axis", param="axis",
-                      expect="非零的轴", got=str(ax))
-    deg = _num(angle, "rot.axis", "angle")
-    return _vec_out(_apply3(_axis_matrix(ax, deg), a))
+    def one(a, ax, deg):
+        if _length(ax) < ZERO:
+            raise OpError("bad_type", op="rot.axis", param="axis",
+                          expect="非零的轴", got=str(ax))
+        return _vec_out(_apply3(_axis_matrix(ax, deg), a))
+
+    return _apply("rot.axis",
+                  [_vec_items(vector, "rot.axis", "vector"),
+                   _vec_items(axis, "rot.axis", "axis"),
+                   _num_items(angle, "rot.axis", "angle")],
+                  one)
 
 
 @op("rot.euler",
-    args=(A("vector", "vec3", "要转的矢量 [x y z]"),
-          A("rotation", "vec3", "XYZ 欧拉角（度），跟物体上的旋转一致")),
-    returns="block",
-    doc="欧拉转：按 XYZ 顺序依次绕三根轴转，矢量不动长度",
+    args=(A("vector", "vectors", "要转的矢量 [x y z]，也可以是一批"),
+          A("rotation", "vectors", "XYZ 欧拉角（度），跟物体上的旋转一致；也可以给一批")),
+    returns="any",
+    doc="欧拉转：按 XYZ 顺序依次绕三根轴转，矢量不动长度；支持一个或一批",
     examples=("欧拉转 [1 0 0] [0 0 90] | print",))
 def rot_euler(vector, rotation):
     """顺序是死的：先 X、再 Y、最后 Z —— 换个顺序结果就不一样。"""
-    a = _vec(vector, "rot.euler", "vector")
-    deg = _vec(rotation, "rot.euler", "rotation")
-    return _vec_out(_apply3(_rot_matrix(deg), a))
+    return _apply("rot.euler",
+                  [_vec_items(vector, "rot.euler", "vector"),
+                   _vec_items(rotation, "rot.euler", "rotation")],
+                  lambda a, deg: _vec_out(_apply3(_rot_matrix(deg), a)))
 
 
 # ================================================================= 矩阵
 @op("matrix.compose",
-    args=(A("location", "vec3", "平移量 [x y z]"),
-          A("rotation", "vec3", "XYZ 欧拉角（度）"),
-          A("scale", "vec3", "三轴缩放，写 null 就是不变形", nullable=True)),
-    returns="block",
-    doc="矩阵合成：位置 + 旋转 + 缩放 → 一个 4x4 矩阵",
+    args=(A("location", "vectors", "平移量 [x y z]，也可以是一批"),
+          A("rotation", "vectors", "XYZ 欧拉角（度），也可以是一批（一边一个会自动广播）"),
+          A("scale", "vectors", "三轴缩放，写 null 就是不变形；也可以给一批（一边一个会自动广播）",
+            nullable=True)),
+    returns="any",
+    doc="矩阵合成：位置 + 旋转 + 缩放 → 一个 4x4 矩阵；三样都能给一个或一批",
     examples=("矩阵合成 [0 0 1] [0 0 90] [1 1 1] | print",))
 def matrix_compose(location, rotation, scale=None):
     """结果就是「先缩放、再旋转、最后平移到位置」的那一个矩阵。"""
-    loc = _vec(location, "matrix.compose", "location")
-    rot = _vec(rotation, "matrix.compose", "rotation")
-    sca = [1.0, 1.0, 1.0] if scale is None else _vec(scale, "matrix.compose", "scale")
-    return _mat_out(_compose_matrix(loc, rot, sca))
+    operands = [_vec_items(location, "matrix.compose", "location"),
+                _vec_items(rotation, "matrix.compose", "rotation")]
+    if scale is None:
+        operands.append(([[1.0, 1.0, 1.0]], False))    # 不写就是不变形
+    else:
+        operands.append(_vec_items(scale, "matrix.compose", "scale"))
+    return _apply("matrix.compose", operands,
+                  lambda loc, rot, sca: _mat_out(_compose_matrix(loc, rot, sca)))
 
 
 @op("matrix.decompose",
-    args=(A("matrix", "block", "4x4 矩阵，四行四列"),),
-    returns="dict",
-    doc="矩阵分解：把 4x4 拆回位置、XYZ 欧拉角（度）和三轴缩放",
+    args=(A("matrix", "matrices", "4x4 矩阵，四行四列；也可以给一批"),),
+    returns="any",
+    doc="矩阵分解：把 4x4 拆回位置、XYZ 欧拉角（度）和三轴缩放；支持一个或一批",
     examples=("矩阵合成 [1 2 3] [0 0 90] [2 2 2] | 矩阵分解 | print",))
 def matrix_decompose(matrix):
     """带镜像（行列式为负）的矩阵会被折到 X 轴上：缩放给负号。"""
-    m = _mat(matrix, "matrix.decompose", "matrix")
-    location = [m[0][3], m[1][3], m[2][3]]
-    basis = [[m[r][c] for r in range(3)] for c in range(3)]
-    scale = [_length(basis[c]) for c in range(3)]
-    det = (basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
-           - basis[0][1] * (basis[1][0] * basis[2][2] - basis[1][2] * basis[2][0])
-           + basis[0][2] * (basis[1][0] * basis[2][1] - basis[1][1] * basis[2][0]))
-    if det < 0:
-        scale[0] = -scale[0]
-    rot = [[basis[c][r] / scale[c] if abs(scale[c]) > ZERO else 0.0
-            for c in range(3)] for r in range(3)]
-    euler = _euler_from(rot) if all(abs(s) > ZERO for s in scale) else [0.0, 0.0, 0.0]
-    return {"location": _vec_out(location), "rotation": _vec_out(euler),
-            "scale": _vec_out(scale)}
+    def one(m):
+        location = [m[0][3], m[1][3], m[2][3]]
+        basis = [[m[r][c] for r in range(3)] for c in range(3)]
+        scale = [_length(basis[c]) for c in range(3)]
+        det = (basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
+               - basis[0][1] * (basis[1][0] * basis[2][2] - basis[1][2] * basis[2][0])
+               + basis[0][2] * (basis[1][0] * basis[2][1] - basis[1][1] * basis[2][0]))
+        if det < 0:
+            scale[0] = -scale[0]
+        rot = [[basis[c][r] / scale[c] if abs(scale[c]) > ZERO else 0.0
+                for c in range(3)] for r in range(3)]
+        euler = (_euler_from(rot) if all(abs(s) > ZERO for s in scale)
+                 else [0.0, 0.0, 0.0])
+        return {"location": _vec_out(location), "rotation": _vec_out(euler),
+                "scale": _vec_out(scale)}
+
+    return _apply("matrix.decompose",
+                  [_mat_items(matrix, "matrix.decompose", "matrix")], one,
+                  param="matrix")
 
 
 @op("matrix.multiply",
-    args=(A("matrix", "block", "左边的矩阵"),
-          A("other", "block", "右边的矩阵，先作用在点上")),
-    returns="block",
-    doc="矩阵乘：两个变换接起来，右边的先作用；顺序反了结果就不一样",
+    args=(A("matrix", "matrices", "左边的矩阵，也可以是一批"),
+          A("other", "matrices", "右边的矩阵，先作用在点上；也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="矩阵乘：两个变换接起来，右边的先作用；顺序反了结果就不一样；支持一个或一批",
     examples=("矩阵合成 [1 0 0] [0 0 0] [1 1 1] "
               "| 矩阵乘 (矩阵合成 [0 0 0] [0 0 90] [1 1 1]) | print",))
 def matrix_multiply(matrix, other):
     """`矩阵乘 A B` 等于先做 B 再做 A。矩阵乘法不满足交换律。"""
-    a = _mat(matrix, "matrix.multiply", "matrix")
-    b = _mat(other, "matrix.multiply", "other")
-    return _mat_out(_multiply_matrix(a, b))
+    return _apply("matrix.multiply",
+                  [_mat_items(matrix, "matrix.multiply", "matrix"),
+                   _mat_items(other, "matrix.multiply", "other")],
+                  lambda a, b: _mat_out(_multiply_matrix(a, b)),
+                  param="matrix")
 
 
 @op("matrix.inverse",
-    args=(A("matrix", "block", "4x4 矩阵，四行四列"),),
-    returns="block",
-    doc="矩阵逆：抵消掉原来的变换；行列式为 0 的矩阵没有逆，会报错",
+    args=(A("matrix", "matrices", "4x4 矩阵，四行四列；也可以给一批"),),
+    returns="any",
+    doc="矩阵逆：抵消掉原来的变换；行列式为 0 的矩阵没有逆，会报错；支持一个或一批",
     examples=("矩阵合成 [5 0 0] [0 0 45] [2 2 2] | 矩阵逆 | print",))
 def matrix_inverse(matrix):
     """`矩阵乘 M (矩阵逆 M)` 得到单位矩阵。"""
-    return _mat_out(_inverse_matrix(_mat(matrix, "matrix.inverse", "matrix")))
+    return _apply("matrix.inverse",
+                  [_mat_items(matrix, "matrix.inverse", "matrix")],
+                  lambda m: _mat_out(_inverse_matrix(m)), param="matrix")
 
 
 @op("matrix.transform",
-    args=(A("matrix", "block", "4x4 矩阵，四行四列"),
-          A("point", "vec3", "要变换的点 [x y z]")),
-    returns="block",
-    doc="矩阵变换：用一个 4x4 矩阵把一个点搬到新位置（带平移）",
+    args=(A("matrix", "matrices", "4x4 矩阵，四行四列；也可以是一批"),
+          A("point", "vectors", "要变换的点 [x y z]，也可以是一批（一边一个会自动广播）")),
+    returns="any",
+    doc="矩阵变换：用一个 4x4 矩阵把一个点搬到新位置（带平移）；支持一个或一批",
     examples=("矩阵变换 (矩阵合成 [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print",))
 def matrix_transform(matrix, point):
     """平移会算进去，所以给的是点，不是方向；方向用 `欧拉转` / `绕轴转`。
 
     透视矩阵（第四行不是 [0 0 0 1]）会做齐次除法，这是数学上的正解。
     """
-    m = _mat(matrix, "matrix.transform", "matrix")
-    p = _vec(point, "matrix.transform", "point")
-    return _vec_out(_transform_point(m, p))
+    return _apply("matrix.transform",
+                  [_mat_items(matrix, "matrix.transform", "matrix"),
+                   _vec_items(point, "matrix.transform", "point")],
+                  lambda m, p: _vec_out(_transform_point(m, p)),
+                  param="matrix")
 
 
 # ================================================================= 物体矩阵
@@ -472,11 +658,16 @@ def _world_rows(ob) -> list[list[float]]:
 
 
 @op("object.matrix",
-    args=(A("object", "object", "物体"),),
-    returns="dict",
-    doc="物体矩阵：读出物体的世界矩阵（父子、约束、物理解算的结果都算在里面）",
+    args=(A("object", "objects", "物体，一个或一批"),),
+    returns="any",
+    doc="物体矩阵：读出物体的世界矩阵（父子、约束、物理解算的结果都算在里面）；给一批就还一批",
     examples=('物体矩阵 "柱子" | print',))
 def object_matrix(object):  # noqa: A002
-    """返回物体信息加上 `矩阵` 一项；矩阵可以直接喂给 `矩阵变换` / `矩阵分解`。"""
-    ob = _bl.resolve_object(object)
-    return dict(_bl.obj_info(ob), matrix=_world_rows(ob))
+    """返回物体信息加上 `矩阵` 一项；矩阵可以直接喂给 `矩阵变换` / `矩阵分解`。
+
+    形状跟 `移动` / `旋转` 一样：给一个还一个字典，给一批还一批。
+    """
+    def one(ob):
+        return dict(_bl.obj_info(ob), matrix=_world_rows(ob))
+
+    return _bl.fan_out(object, one)

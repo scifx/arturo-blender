@@ -415,6 +415,23 @@ def _prepare_convert_probe() -> None:
     bpy.context.view_layer.update()
 
 
+def _check_math_batch_rejects_mismatch() -> None:
+    """两批长度对不上时必须报 bad_type，而不是悄悄少算几个。"""
+    for op_id, params in (
+        ("vec.add", {"vector": [[1, 2, 3], [4, 5, 6]], "other": [[0, 0, 1]] * 3}),
+        ("matrix.transform", {"matrix": [
+            [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]] * 2,
+            "point": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}),
+    ):
+        try:
+            invoke(op_id, params, {})
+        except OpError as exc:
+            if exc.code != "bad_type":
+                raise AssertionError(f"{op_id}: expected bad_type, got {exc.code}") from exc
+        else:
+            raise AssertionError(f"{op_id} 收下了长度不一样的两批")
+
+
 def _check_convert_rejects_no_mesh() -> bool:
     """空物体没有可求值的网格 —— 必须报 bad_type，而不是默默返回 FINISHED。"""
     try:
@@ -1377,6 +1394,73 @@ CASES: list[tuple] = [
      lambda r: r["name"] == "MatrixProbe"
      and _matrix_near(r["matrix"], [[0, -1, 0, 2], [1, 0, 0, 3],
                                     [0, 0, 1, 4], [0, 0, 0, 1]], tol=1e-5)),
+    (None, _check_math_batch_rejects_mismatch, None, None),
+    # ------------------------------------------------ 数学词收「一个或一批」
+    # 给一个还一个（上面那些用例），给一批还一批，形状不丢。
+    ("vec.add", {"vector": [[1, 2, 3], [4, 5, 6]], "other": [0, 0, 1]}, {},
+     lambda r: isinstance(r, list) and len(r) == 2
+     and r[0] == [1.0, 2.0, 4.0] and r[1] == [4.0, 5.0, 7.0]),
+    ("vec.scale", {"vector": [[1, 0, 0], [0, 1, 0]], "factor": 2}, {},
+     lambda r: r == [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]),
+    # 降维的词照样按批给：一个矢量一个数，一批矢量一串数
+    ("vec.length", {"vector": [[3, 4, 0], [0, 0, 5]]}, {},
+     lambda r: r == [5.0, 5.0]),
+    ("vec.dot", {"vector": [[1, 0, 0], [0, 1, 0]], "other": [0, 0, 1]}, {},
+     lambda r: r == [0.0, 0.0]),
+    ("vec.parts", {"vector": [[3, 4, 0], [0, 0, 5]]}, {},
+     lambda r: isinstance(r, list) and len(r) == 2
+     and [x["length"] for x in r] == [5.0, 5.0]),
+    # 同一根轴、同一个角，转一整排方向 —— 不用自己 loop
+    ("rot.axis", {"vector": [[1, 0, 0], [0, 1, 0]], "axis": [0, 0, 1],
+                  "angle": 90}, {},
+     lambda r: len(r) == 2
+     and all(abs(r[k][i] - want[i]) < 1e-6
+             for k, want in enumerate(([0, 1, 0], [-1, 0, 0])) for i in range(3))),
+    # 矩阵同理：位置给一批，出来就是一批 4x4
+    ("matrix.compose", {"location": [[0, 0, 1], [1, 0, 0]], "rotation": [0, 0, 90],
+                        "scale": [1, 1, 1]}, {},
+     lambda r: isinstance(r, list) and len(r) == 2
+     and _matrix_near(r[0], [[0, -1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 1], [0, 0, 0, 1]])
+     and _matrix_near(r[1], [[0, -1, 0, 1], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])),
+    ("matrix.decompose", {"matrix": [
+        [[2, 0, 0, 5], [0, 2, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]],
+        [[1, 0, 0, 0], [0, 3, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]]}, {},
+     lambda r: len(r) == 2
+     and all(abs(r[0]["location"][i] - want) < 1e-6
+             for i, want in enumerate((5.0, 0.0, 0.0)))
+     and abs(r[0]["scale"][0] - 2.0) < 1e-6
+     and abs(r[1]["scale"][1] - 3.0) < 1e-6),
+    ("matrix.multiply", {"matrix": [
+        [[1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+        [[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]]],
+        "other": [[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, {},
+     lambda r: len(r) == 2
+     and _matrix_near(r[0], [[0, 1, 0, 1], [-1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+     and _matrix_near(r[1], [[0, 2, 0, 0], [-2, 0, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]])),
+    ("matrix.inverse", {"matrix": [
+        [[2, 0, 0, 5], [0, 2, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]],
+        [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]]}, {},
+     lambda r: len(r) == 2
+     and _matrix_near(r[0], [[0.5, 0, 0, -2.5], [0, 0.5, 0, 0],
+                             [0, 0, 0.5, 0], [0, 0, 0, 1]])
+     and _matrix_near(r[1], [[1, 0, 0, 0], [0, 1, 0, 0],
+                             [0, 0, 1, 0], [0, 0, 0, 1]])),
+    ("matrix.transform", {"matrix": [
+        [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]],
+        [[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]]],
+        "point": [1, 0, 0]}, {},
+     lambda r: len(r) == 2
+     and all(abs(r[0][i] - want) < 1e-6 for i, want in enumerate((1.0, 0.0, 5.0)))
+     and all(abs(r[1][i] - want) < 1e-6 for i, want in enumerate((2.0, 0.0, 0.0)))),
+    # 物体矩阵：一个物体给一个字典，一批给一批 —— 跟 `移动` 一个形状
+    # 矩阵的第四列必须就是那个物体自己的世界位置，逐件对账
+    ("object.matrix", {"object": ["MatrixProbe", "MeshProbe"]}, {},
+     lambda r: isinstance(r, list) and len(r) == 2
+     and [x["name"] for x in r] == ["MatrixProbe", "MeshProbe"]
+     and all(abs(x["matrix"][i][3] - x["worldLocation"][i]) < 1e-5
+             for x in r for i in range(3))
+     and _matrix_near(r[0]["matrix"], [[0, -1, 0, 2], [1, 0, 0, 3],
+                                       [0, 0, 1, 4], [0, 0, 0, 1]], tol=1e-4)),
     (None, _capture_join_world, None, None),
     # 字典流里的点数组真的参与合并；B 件故意抬一个顶点 0.25。
     # 合并后再分离，检查父子层级和世界几何都保住。

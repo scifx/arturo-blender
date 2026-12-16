@@ -286,128 +286,128 @@
     },
     "vec.add": {
       "word": "somarVetores",
-      "doc": "Soma dois vetores componente a componente",
+      "doc": "Soma dois vetores componente a componente; aceita um ou um lote e devolve o mesmo formato",
       "example": [
-        "somarVetores [0 0 1] [0 1 0] | print"
+        "somarVetores [0 0 1] [0 1 0] | print\nsomarVetores [[0 0 1] [1 0 0]] [0 1 0] | print"
       ]
     },
     "vec.sub": {
       "word": "subtrairVetores",
-      "doc": "Subtrai vetores; início menos fim aponta de volta para o início",
+      "doc": "Subtrai vetores; início menos fim aponta de volta para o início; um ou um lote",
       "example": [
-        "subtrairVetores [2 0 0] [0 1 0] | print"
+        "subtrairVetores [2 0 0] [0 1 0] | print\nsubtrairVetores [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.scale": {
       "word": "multiplicarVetor",
-      "doc": "Multiplica o vetor por um número: mesma direção, novo comprimento",
+      "doc": "Multiplica o vetor por um número: mesma direção, novo comprimento; vetor ou fator podem ser um lote",
       "example": [
-        "multiplicarVetor [1 2 3] 2 | print"
+        "multiplicarVetor [1 2 3] 2 | print\nmultiplicarVetor [[1 0 0] [0 1 0]] 2 | print"
       ]
     },
     "vec.dot": {
       "word": "produtoEscalar",
-      "doc": "Devolve um número; zero significa direções perpendiculares",
+      "doc": "Devolve um número; zero significa direções perpendiculares; um lote devolve uma lista de números",
       "example": [
-        "produtoEscalar [1 0 0] [0 0 1] | print"
+        "produtoEscalar [1 0 0] [0 0 1] | print\nprodutoEscalar [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.cross": {
       "word": "produtoVetorial",
-      "doc": "Devolve um vetor perpendicular aos dois, pela regra da mão direita",
+      "doc": "Devolve um vetor perpendicular aos dois, pela regra da mão direita; um ou um lote",
       "example": [
-        "produtoVetorial [1 0 0] [0 1 0] | print"
+        "produtoVetorial [1 0 0] [0 1 0] | print\nprodutoVetorial [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.length": {
       "word": "comprimentoVetor",
-      "doc": "Qual é o comprimento do vetor",
+      "doc": "Qual é o comprimento do vetor; com um lote vem uma lista de comprimentos",
       "example": [
-        "comprimentoVetor [3 4 0] | print"
+        "comprimentoVetor [3 4 0] | print\ncomprimentoVetor [[3 4 0] [0 0 5]] | print"
       ]
     },
     "vec.normalize": {
       "word": "normalizarVetor",
-      "doc": "Mantém a direção e leva o comprimento a 1; vetor nulo não tem direção e gera erro",
+      "doc": "Mantém a direção e leva o comprimento a 1; vetor nulo não tem direção e gera erro; um ou um lote",
       "example": [
-        "normalizarVetor [0 0 5] | print"
+        "normalizarVetor [0 0 5] | print\nnormalizarVetor [[0 0 5] [3 4 0]] | print"
       ]
     },
     "vec.lerp": {
       "word": "interpolarVetor",
-      "doc": "Pega um ponto entre dois vetores; 0 é o início e 1 é o fim",
+      "doc": "Pega um ponto entre dois vetores; 0 é o início e 1 é o fim; o fator também pode ser um lote",
       "example": [
-        "interpolarVetor [0 0 0] [10 0 0] 0.25 | print"
+        "interpolarVetor [0 0 0] [10 0 0] 0.25 | print\ninterpolarVetor [[0 0 0] [0 0 0]] [10 0 0] 0.5 | print"
       ]
     },
     "vec.angle": {
       "word": "anguloVetores",
-      "doc": "Ângulo entre duas direções em graus, de 0 a 180",
+      "doc": "Ângulo entre duas direções em graus, de 0 a 180; um lote devolve uma lista de ângulos",
       "example": [
-        "anguloVetores [1 0 0] [0 1 0] | print"
+        "anguloVetores [1 0 0] [0 1 0] | print\nanguloVetores [[1 0 0] [0 0 1]] [1 0 0] | print"
       ]
     },
     "vec.parts": {
       "word": "partesVetor",
-      "doc": "Separa os três números em partes nomeadas e informa o comprimento",
+      "doc": "Separa os três números em partes nomeadas e informa o comprimento; um lote devolve uma lista de registros",
       "example": [
-        "partesVetor [3 4 0] | print"
+        "partesVetor [3 4 0] | print\npartesVetor [[3 4 0] [0 0 5]] | print"
       ]
     },
     "rot.axis": {
       "word": "girarEmTorno",
-      "doc": "Gira um vetor em torno de um eixo; graus, regra da mão direita",
+      "doc": "Gira um vetor em torno de um eixo; graus, regra da mão direita; um ou um lote",
       "example": [
-        "girarEmTorno [1 0 0] [0 0 1] 90 | print"
+        "girarEmTorno [1 0 0] [0 0 1] 90 | print\ngirarEmTorno [[1 0 0] [0 1 0]] [0 0 1] 90 | print"
       ]
     },
     "rot.euler": {
       "word": "girarEuler",
-      "doc": "Gira um vetor por ângulos de Euler XYZ, na mesma ordem dos objetos",
+      "doc": "Gira um vetor por ângulos de Euler XYZ, na mesma ordem dos objetos; um ou um lote",
       "example": [
-        "girarEuler [1 0 0] [0 0 90] | print"
+        "girarEuler [1 0 0] [0 0 90] | print\ngirarEuler [[1 0 0] [0 1 0]] [0 0 90] | print"
       ]
     },
     "matrix.compose": {
       "word": "comporMatriz",
-      "doc": "Posição + rotação + escala em uma matriz 4x4",
+      "doc": "Posição + rotação + escala em uma matriz 4x4; cada entrada pode ser um ou um lote",
       "example": [
-        "comporMatriz [0 0 1] [0 0 90] [1 1 1] | print"
+        "comporMatriz [0 0 1] [0 0 90] [1 1 1] | print\ncomporMatriz [[0 0 1] [1 0 0]] [0 0 90] [1 1 1] | print"
       ]
     },
     "matrix.decompose": {
       "word": "decomporMatriz",
-      "doc": "Separa a matriz 4x4 em posição, graus XYZ e escala",
+      "doc": "Separa a matriz 4x4 em posição, graus XYZ e escala; um lote volta como lote",
       "example": [
-        "comporMatriz [1 2 3] [0 0 90] [2 2 2] | decomporMatriz | print"
+        "comporMatriz [1 2 3] [0 0 90] [2 2 2] | decomporMatriz | print\ncomporMatriz [[1 2 3] [0 0 0]] [0 0 90] [2 2 2] | decomporMatriz | print"
       ]
     },
     "matrix.multiply": {
       "word": "multiplicarMatriz",
-      "doc": "Encadeia duas transformações; a da direita age primeiro",
+      "doc": "Encadeia duas transformações; a da direita age primeiro; um ou um lote",
       "example": [
-        "comporMatriz [1 0 0] [0 0 0] [1 1 1] | multiplicarMatriz (comporMatriz [0 0 0] [0 0 90] [1 1 1]) | print"
+        "comporMatriz [1 0 0] [0 0 0] [1 1 1] | multiplicarMatriz (comporMatriz [0 0 0] [0 0 90] [1 1 1]) | print\nmultiplicarMatriz [[[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]] [[1 0 0 0] [0 3 0 0] [0 0 1 0] [0 0 0 1]]] (comporMatriz [1 0 0] [0 0 0] [1 1 1]) | print"
       ]
     },
     "matrix.inverse": {
       "word": "inverterMatriz",
-      "doc": "Cancela a transformação original; matrizes singulares geram erro",
+      "doc": "Cancela a transformação original; matrizes singulares geram erro; um ou um lote",
       "example": [
-        "comporMatriz [5 0 0] [0 0 45] [2 2 2] | inverterMatriz | print"
+        "comporMatriz [5 0 0] [0 0 45] [2 2 2] | inverterMatriz | print\ninverterMatriz [[[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]] [[1 0 0 5] [0 1 0 0] [0 0 1 0] [0 0 0 1]]] | print"
       ]
     },
     "matrix.transform": {
       "word": "transformarPonto",
-      "doc": "Move um ponto com a matriz 4x4, incluindo a translação",
+      "doc": "Move um ponto com a matriz 4x4, incluindo a translação; matriz e ponto podem ser lotes",
       "example": [
-        "transformarPonto (comporMatriz [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print"
+        "transformarPonto (comporMatriz [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print\ntransformarPonto [[[1 0 0 0] [0 1 0 0] [0 0 1 5] [0 0 0 1]] [[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]]] [1 0 0] | print"
       ]
     },
     "object.matrix": {
       "word": "matrizObjeto",
-      "doc": "Lê a matriz mundial do objeto, já com pais e física",
+      "doc": "Lê a matriz mundial do objeto, já com pais e física; um objeto devolve um registro, um lote devolve um lote",
       "example": [
-        "matrizObjeto \"pilar\" | print"
+        "matrizObjeto \"pilar\" | print\nmatrizObjeto [\"pilar\" \"plataforma\"] | print"
       ]
     }
   }

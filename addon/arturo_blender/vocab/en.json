@@ -346,128 +346,128 @@
     },
     "vec.add": {
       "word": "addVectors",
-      "doc": "Add two vectors component by component",
+      "doc": "Add two vectors component by component; takes one or a batch, returns the same shape",
       "example": [
-        "addVectors [0 0 1] [0 1 0] | print"
+        "addVectors [0 0 1] [0 1 0] | print\naddVectors [[0 0 1] [1 0 0]] [0 1 0] | print"
       ]
     },
     "vec.sub": {
       "word": "subVectors",
-      "doc": "Subtract vectors; start minus end points back at the start",
+      "doc": "Subtract vectors; start minus end points back at the start; one or a batch",
       "example": [
-        "subVectors [2 0 0] [0 1 0] | print"
+        "subVectors [2 0 0] [0 1 0] | print\nsubVectors [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.scale": {
       "word": "scaleVector",
-      "doc": "Multiply a vector by a number: same direction, new length",
+      "doc": "Multiply a vector by a number: same direction, new length; vector or factor may be a batch",
       "example": [
-        "scaleVector [1 2 3] 2 | print"
+        "scaleVector [1 2 3] 2 | print\nscaleVector [[1 0 0] [0 1 0]] 2 | print"
       ]
     },
     "vec.dot": {
       "word": "dotProduct",
-      "doc": "Return one number; zero means the directions are perpendicular",
+      "doc": "Return one number; zero means the directions are perpendicular; a batch gives a list of numbers",
       "example": [
-        "dotProduct [1 0 0] [0 0 1] | print"
+        "dotProduct [1 0 0] [0 0 1] | print\ndotProduct [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.cross": {
       "word": "crossProduct",
-      "doc": "Return a vector perpendicular to both inputs (right-hand rule)",
+      "doc": "Return a vector perpendicular to both inputs (right-hand rule); one or a batch",
       "example": [
-        "crossProduct [1 0 0] [0 1 0] | print"
+        "crossProduct [1 0 0] [0 1 0] | print\ncrossProduct [[1 0 0] [0 1 0]] [0 0 1] | print"
       ]
     },
     "vec.length": {
       "word": "vectorLength",
-      "doc": "How long the vector is",
+      "doc": "How long the vector is; give a batch and get a list of lengths",
       "example": [
-        "vectorLength [3 4 0] | print"
+        "vectorLength [3 4 0] | print\nvectorLength [[3 4 0] [0 0 5]] | print"
       ]
     },
     "vec.normalize": {
       "word": "normalizeVector",
-      "doc": "Keep the direction, make the length 1; a zero vector has no direction and raises",
+      "doc": "Keep the direction, make the length 1; a zero vector has no direction and raises; one or a batch",
       "example": [
-        "normalizeVector [0 0 5] | print"
+        "normalizeVector [0 0 5] | print\nnormalizeVector [[0 0 5] [3 4 0]] | print"
       ]
     },
     "vec.lerp": {
       "word": "lerpVector",
-      "doc": "Take a point between two vectors; 0 is the start, 1 is the end",
+      "doc": "Take a point between two vectors; 0 is the start, 1 is the end; the factor may be a batch",
       "example": [
-        "lerpVector [0 0 0] [10 0 0] 0.25 | print"
+        "lerpVector [0 0 0] [10 0 0] 0.25 | print\nlerpVector [[0 0 0] [0 0 0]] [10 0 0] 0.5 | print"
       ]
     },
     "vec.angle": {
       "word": "vectorAngle",
-      "doc": "Angle between two directions in degrees, 0 to 180",
+      "doc": "Angle between two directions in degrees, 0 to 180; a batch gives a list of angles",
       "example": [
-        "vectorAngle [1 0 0] [0 1 0] | print"
+        "vectorAngle [1 0 0] [0 1 0] | print\nvectorAngle [[1 0 0] [0 0 1]] [1 0 0] | print"
       ]
     },
     "vec.parts": {
       "word": "vectorParts",
-      "doc": "Split the three numbers into named parts plus the length",
+      "doc": "Split the three numbers into named parts plus the length; a batch gives a list of records",
       "example": [
-        "vectorParts [3 4 0] | print"
+        "vectorParts [3 4 0] | print\nvectorParts [[3 4 0] [0 0 5]] | print"
       ]
     },
     "rot.axis": {
       "word": "rotateAroundAxis",
-      "doc": "Rotate a vector around an axis; degrees, right-hand rule",
+      "doc": "Rotate a vector around an axis; degrees, right-hand rule; one or a batch",
       "example": [
-        "rotateAroundAxis [1 0 0] [0 0 1] 90 | print"
+        "rotateAroundAxis [1 0 0] [0 0 1] 90 | print\nrotateAroundAxis [[1 0 0] [0 1 0]] [0 0 1] 90 | print"
       ]
     },
     "rot.euler": {
       "word": "rotateEuler",
-      "doc": "Rotate a vector by XYZ Euler angles, the same order objects use",
+      "doc": "Rotate a vector by XYZ Euler angles, the same order objects use; one or a batch",
       "example": [
-        "rotateEuler [1 0 0] [0 0 90] | print"
+        "rotateEuler [1 0 0] [0 0 90] | print\nrotateEuler [[1 0 0] [0 1 0]] [0 0 90] | print"
       ]
     },
     "matrix.compose": {
       "word": "composeMatrix",
-      "doc": "Location + rotation + scale into one 4x4 matrix",
+      "doc": "Location + rotation + scale into one 4x4 matrix; each input may be one or a batch",
       "example": [
-        "composeMatrix [0 0 1] [0 0 90] [1 1 1] | print"
+        "composeMatrix [0 0 1] [0 0 90] [1 1 1] | print\ncomposeMatrix [[0 0 1] [1 0 0]] [0 0 90] [1 1 1] | print"
       ]
     },
     "matrix.decompose": {
       "word": "decomposeMatrix",
-      "doc": "Split a 4x4 back into location, XYZ degrees and scale",
+      "doc": "Split a 4x4 back into location, XYZ degrees and scale; a batch comes back as a batch",
       "example": [
-        "composeMatrix [1 2 3] [0 0 90] [2 2 2] | decomposeMatrix | print"
+        "composeMatrix [1 2 3] [0 0 90] [2 2 2] | decomposeMatrix | print\ncomposeMatrix [[1 2 3] [0 0 0]] [0 0 90] [2 2 2] | decomposeMatrix | print"
       ]
     },
     "matrix.multiply": {
       "word": "mulMatrix",
-      "doc": "Chain two transforms; the right one acts first",
+      "doc": "Chain two transforms; the right one acts first; one or a batch",
       "example": [
-        "composeMatrix [1 0 0] [0 0 0] [1 1 1] | mulMatrix (composeMatrix [0 0 0] [0 0 90] [1 1 1]) | print"
+        "composeMatrix [1 0 0] [0 0 0] [1 1 1] | mulMatrix (composeMatrix [0 0 0] [0 0 90] [1 1 1]) | print\nmulMatrix [[[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]] [[1 0 0 0] [0 3 0 0] [0 0 1 0] [0 0 0 1]]] (composeMatrix [1 0 0] [0 0 0] [1 1 1]) | print"
       ]
     },
     "matrix.inverse": {
       "word": "invertMatrix",
-      "doc": "Cancel the original transform; singular matrices raise",
+      "doc": "Cancel the original transform; singular matrices raise; one or a batch",
       "example": [
-        "composeMatrix [5 0 0] [0 0 45] [2 2 2] | invertMatrix | print"
+        "composeMatrix [5 0 0] [0 0 45] [2 2 2] | invertMatrix | print\ninvertMatrix [[[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]] [[1 0 0 5] [0 1 0 0] [0 0 1 0] [0 0 0 1]]] | print"
       ]
     },
     "matrix.transform": {
       "word": "transformPoint",
-      "doc": "Move one point with a 4x4 matrix, translation included",
+      "doc": "Move a point with a 4x4 matrix, translation included; matrix and point may both be batches",
       "example": [
-        "transformPoint (composeMatrix [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print"
+        "transformPoint (composeMatrix [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print\ntransformPoint [[[1 0 0 0] [0 1 0 0] [0 0 1 5] [0 0 0 1]] [[2 0 0 0] [0 2 0 0] [0 0 2 0] [0 0 0 1]]] [1 0 0] | print"
       ]
     },
     "object.matrix": {
       "word": "objectMatrix",
-      "doc": "Read the world matrix of an object, parents and physics included",
+      "doc": "Read the world matrix of an object, parents and physics included; one object in, one record out, a batch for a batch",
       "example": [
-        "objectMatrix \"pillar\" | print"
+        "objectMatrix \"pillar\" | print\nobjectMatrix [\"pillar\" \"platform\"] | print"
       ]
     },
     "modifier.boolean": {
