@@ -123,6 +123,97 @@ CREATORS = {
 }
 
 
+#: B 类内部再分三批推进：只读最安全，选区有 R9 的坑，改动作要 R8 预检。
+B_SPLIT: dict[str, dict[str, str]] = {
+    "读词": {
+        "理由": "只读，最安全；先把 R6 的平铺形状定下来",
+        "ops": {
+            "mesh.vertex": "读完一批 ⇒ 平铺流 + 物体字段",
+            "mesh.edge": "同上",
+            "mesh.face": "同上",
+            "mesh.data": "每物体一份网格载荷 ⇒ 一批（shaped），不平铺",
+            "mesh.stats": "每物体一份统计 ⇒ 一批",
+            "mesh.selected": "每物体一份当前选区 ⇒ 一批",
+            "anim.keys": "每物体一串关键帧 ⇒ 一批",
+            "modifier.list": "每物体一份修改器栈 ⇒ 一批",
+        },
+    },
+    "选区词": {
+        "理由": "有 R9（选择集不串味）的坑，独立一批推进",
+        "ops": {
+            "mesh.selectIndices": "按物体各自的编号表选",
+            "mesh.selectBoxVerts": "范围是物体局部坐标，逐物体独立",
+            "mesh.selectBoxFaces": "同上",
+            "mesh.selectByArea": "逐物体按面积选",
+            "mesh.selectFacing": "方向一个、物体一批（广播）",
+            "mesh.selectLinked": "逐物体扩岛",
+            "mesh.selectLoop": "逐物体环选",
+            "mesh.selectRing": "逐物体并排选",
+            "mesh.setNormal": "逐物体写点法线",
+        },
+    },
+    "改词": {
+        "理由": "会真改场景，必须有 R8 预检 + 批量用例",
+        "ops": {
+            "mesh.addVertex": "position 是逐项参数（D），和 objects 一起做",
+            "mesh.addEdge": "indices 逐物体对应",
+            "mesh.addFace": "同上",
+            "mesh.loopCut": "逐物体环切",
+            "mesh.merge": "逐物体合并顶点",
+            "mesh.recalcNormals": "逐物体重算法线",
+            "mesh.subdivide": "逐物体细分",
+            "modifier.apply": "逐物体应用修改器",
+            "modifier.move": "逐物体调修改器顺序",
+            "modifier.remove": "逐物体删修改器",
+            "modifier.set": "逐物体改修改器参数",
+            "anim.clear": "逐物体清动画",
+            "anim.interpolation": "逐物体改插值",
+            "anim.key": "逐物体打关键帧（frame 可逐项）",
+            "anim.keyLocation": "同上",
+            "anim.keyRotation": "同上",
+            "anim.keyScale": "同上",
+            "material.assign": "一对多广播：物体一批、材质一个",
+        },
+    },
+}
+
+
+def b_split_markdown(ops, words) -> str:
+    """B 类三个子批次的清单（文档里那张分发表）。"""
+    lines = []
+    for group, payload in B_SPLIT.items():
+        rows = payload["ops"]
+        lines.append(f"**{group}（{len(rows)} 个）** —— {payload['理由']}")
+        lines.append("")
+        for oid, note in rows.items():
+            word = words.get(oid, "?")
+            lines.append(f"- `{word}`（`{oid}`）：{note}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def check_b_split(ops) -> list[str]:
+    """B 类必须被三个子批次完整覆盖，且不重复。"""
+    b_ops = {op["id"] for op in ops if category_of(op)[0] == "B"}
+    seen: dict[str, str] = {}
+    dupes = []
+    for group, payload in B_SPLIT.items():
+        for oid in payload["ops"]:
+            if oid in seen:
+                dupes.append(f"{oid}（{seen[oid]} 与 {group}）")
+            seen[oid] = group
+    unknown = sorted(set(seen) - b_ops)
+    uncovered = sorted(b_ops - set(seen))
+    problems = []
+    if dupes:
+        problems.append("重复登记：" + "、".join(dupes))
+    if unknown:
+        problems.append("登记了但不是 B 类：" + "、".join(unknown))
+    if uncovered:
+        problems.append("B 类里没归到子批次：" + "、".join(uncovered))
+    return problems
+
+
 def category_of(op) -> tuple[str, str]:
     """(类别, 说明)。OVERRIDES 优先，其次按签名推。"""
     if op["id"] in OVERRIDES:
@@ -207,6 +298,7 @@ def main() -> int:
     ap.add_argument("--markdown", action="store_true", help="输出文档用的表格")
     ap.add_argument("--stats", action="store_true", help="只打分类计数")
     ap.add_argument("--check", action="store_true", help="有词没分类就失败")
+    ap.add_argument("--b-split", action="store_true", help="B 类三个子批次的清单")
     ap.add_argument("--verify", metavar="MD", help="文档里的表与这里生成的是否一致")
     args = ap.parse_args()
 
@@ -227,28 +319,46 @@ def main() -> int:
             if missing:
                 print("✗ 没有中文词：" + "、".join(missing))
                 return 1
+            problems = check_b_split(ops)
+            if problems:
+                for line in problems:
+                    print("✗ " + line)
+                return 1
+            print("✓ B 类 35 个词全部归到三个子批次，无重复无遗漏")
         return 0
 
     table = render_markdown(ops, words)
 
+    if args.b_split:
+        sys.stdout.write(b_split_markdown(ops, words))
+        return 0
+
     if args.verify:
-        doc = open(args.verify, encoding="utf-8").read()
-        begin = "<!-- audit-batch:begin -->"
-        end = "<!-- audit-batch:end -->"
-        if begin not in doc or end not in doc:
-            print(f"✗ {args.verify} 里没有 {begin} / {end} 标记")
-            return 1
-        body = doc.split(begin, 1)[1].split(end, 1)[0].strip()
-        if body == table.strip():
-            print("问题 0 项 —— 文档里的批量矩阵与注册表一致")
-            return 0
-        print("✗ 文档里的批量矩阵过期了 —— 用 --markdown 重新生成，别手改")
         import difflib
-        for line in list(difflib.unified_diff(
-                body.splitlines(), table.strip().splitlines(),
-                "文档", "注册表", lineterm=""))[:40]:
-            print("  " + line)
-        return 1
+
+        doc = open(args.verify, encoding="utf-8").read()
+        failures = 0
+        for label, marker, expected, hint in (
+                ("批量矩阵", "audit-batch", table, "--markdown"),
+                ("B 类子批次", "b-split", b_split_markdown(ops, words), "--b-split")):
+            begin, end = f"<!-- {marker}:begin -->", f"<!-- {marker}:end -->"
+            if begin not in doc or end not in doc:
+                print(f"✗ {args.verify} 里没有 {begin} / {end} 标记")
+                failures += 1
+                continue
+            body = doc.split(begin, 1)[1].split(end, 1)[0].strip()
+            if body == expected.strip():
+                print(f"✓ {label}：文档与注册表一致")
+                continue
+            failures += 1
+            print(f"✗ {label}过期了 —— 用 `python3 tools/audit_batch.py {hint}` 重新生成，别手改")
+            for line in list(difflib.unified_diff(
+                    body.splitlines(), expected.strip().splitlines(),
+                    "文档", "注册表", lineterm=""))[:30]:
+                print("  " + line)
+        if not failures:
+            print("问题 0 项 —— 文档里的批量矩阵与注册表一致")
+        return 1 if failures else 0
 
     sys.stdout.write(table if args.markdown else table)
     return 0

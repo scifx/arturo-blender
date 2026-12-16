@@ -36,10 +36,10 @@ MUTATIONS = [
      "    return results"),
 
     ("局部坐标系按第一个物体算一次，所有物体共用", "meshedit_ops.py",
-     '                delta = (target if space == "WORLD"\n'
-     '                         else _object_local_direction_to_world(ob, target))',
-     '                delta = (target if space == "WORLD"\n'
-     '                         else _object_local_direction_to_world(obs[0], target))'),
+     '                    delta = (target if space == "WORLD"\n'
+     '                             else _object_local_direction_to_world(ob, target))',
+     '                    delta = (target if space == "WORLD"\n'
+     '                             else _object_local_direction_to_world(obs[0], target))'),
 
     ("挤出：所有物体都拿第一个物体的选区", "meshedit_ops.py",
      '        selected = _bl.get_selection(ob, kind)\n'
