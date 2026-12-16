@@ -32,6 +32,9 @@
     "rotation": "rotation in degrees [x y z]",
     "scale": "scale [x y z]",
     "factor": "scale factor [x y z]",
+    "vector": "a vector [x y z]",
+    "other": "the other vector",
+    "matrix": "4x4 matrix: four rows of four numbers",
     "size": "size",
     "radius": "radius",
     "depth": "height",
@@ -327,11 +330,144 @@
       "word": "separateParts",
       "doc": "Split disconnected parts into objects"
     },
+    "mesh.toMesh": {
+      "word": "toMesh",
+      "doc": "Turn curves, text, surfaces and metaballs into a real mesh so they can be extruded; meshes only get their modifiers applied",
+      "example": [
+        "createText.name: \"label\" \"ARTURO\" 0.6 [0 0 1] | toMesh | selectAll.faces | extrude 0.2"
+      ]
+    },
     "mesh.toLevel": {
       "word": "toLevel",
       "doc": "Convert between verts, edges, faces, connected islands, and objects; exactly one target switch is required",
       "example": [
         "selectByIndex.verts panel [0] | toLevel.targetEdges"
+      ]
+    },
+    "vec.add": {
+      "word": "addVectors",
+      "doc": "Add two vectors component by component",
+      "example": [
+        "addVectors [0 0 1] [0 1 0] | print"
+      ]
+    },
+    "vec.sub": {
+      "word": "subVectors",
+      "doc": "Subtract vectors; start minus end points back at the start",
+      "example": [
+        "subVectors [2 0 0] [0 1 0] | print"
+      ]
+    },
+    "vec.scale": {
+      "word": "scaleVector",
+      "doc": "Multiply a vector by a number: same direction, new length",
+      "example": [
+        "scaleVector [1 2 3] 2 | print"
+      ]
+    },
+    "vec.dot": {
+      "word": "dotProduct",
+      "doc": "Return one number; zero means the directions are perpendicular",
+      "example": [
+        "dotProduct [1 0 0] [0 0 1] | print"
+      ]
+    },
+    "vec.cross": {
+      "word": "crossProduct",
+      "doc": "Return a vector perpendicular to both inputs (right-hand rule)",
+      "example": [
+        "crossProduct [1 0 0] [0 1 0] | print"
+      ]
+    },
+    "vec.length": {
+      "word": "vectorLength",
+      "doc": "How long the vector is",
+      "example": [
+        "vectorLength [3 4 0] | print"
+      ]
+    },
+    "vec.normalize": {
+      "word": "normalizeVector",
+      "doc": "Keep the direction, make the length 1; a zero vector has no direction and raises",
+      "example": [
+        "normalizeVector [0 0 5] | print"
+      ]
+    },
+    "vec.lerp": {
+      "word": "lerpVector",
+      "doc": "Take a point between two vectors; 0 is the start, 1 is the end",
+      "example": [
+        "lerpVector [0 0 0] [10 0 0] 0.25 | print"
+      ]
+    },
+    "vec.angle": {
+      "word": "vectorAngle",
+      "doc": "Angle between two directions in degrees, 0 to 180",
+      "example": [
+        "vectorAngle [1 0 0] [0 1 0] | print"
+      ]
+    },
+    "vec.parts": {
+      "word": "vectorParts",
+      "doc": "Split the three numbers into named parts plus the length",
+      "example": [
+        "vectorParts [3 4 0] | print"
+      ]
+    },
+    "rot.axis": {
+      "word": "rotateAroundAxis",
+      "doc": "Rotate a vector around an axis; degrees, right-hand rule",
+      "example": [
+        "rotateAroundAxis [1 0 0] [0 0 1] 90 | print"
+      ]
+    },
+    "rot.euler": {
+      "word": "rotateEuler",
+      "doc": "Rotate a vector by XYZ Euler angles, the same order objects use",
+      "example": [
+        "rotateEuler [1 0 0] [0 0 90] | print"
+      ]
+    },
+    "matrix.compose": {
+      "word": "composeMatrix",
+      "doc": "Location + rotation + scale into one 4x4 matrix",
+      "example": [
+        "composeMatrix [0 0 1] [0 0 90] [1 1 1] | print"
+      ]
+    },
+    "matrix.decompose": {
+      "word": "decomposeMatrix",
+      "doc": "Split a 4x4 back into location, XYZ degrees and scale",
+      "example": [
+        "composeMatrix [1 2 3] [0 0 90] [2 2 2] | decomposeMatrix | print"
+      ]
+    },
+    "matrix.multiply": {
+      "word": "mulMatrix",
+      "doc": "Chain two transforms; the right one acts first",
+      "example": [
+        "composeMatrix [1 0 0] [0 0 0] [1 1 1] | mulMatrix (composeMatrix [0 0 0] [0 0 90] [1 1 1]) | print"
+      ]
+    },
+    "matrix.inverse": {
+      "word": "invertMatrix",
+      "doc": "Cancel the original transform; singular matrices raise",
+      "example": [
+        "composeMatrix [5 0 0] [0 0 45] [2 2 2] | invertMatrix | print"
+      ]
+    },
+    "matrix.transform": {
+      "word": "transformPoint",
+      "doc": "Move one point with a 4x4 matrix, translation included",
+      "example": [
+        "transformPoint (composeMatrix [0 0 5] [0 0 0] [1 1 1]) [1 0 0] | print"
+      ]
+    },
+    "object.matrix": {
+      "word": "objectMatrix",
+      "doc": "Read the world matrix of an object, parents and physics included",
+      "example": [
+        "objectMatrix \"pillar\" | print"
       ]
     },
     "modifier.boolean": {

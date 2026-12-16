@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vocabulary documentation coverage, signature parity, and example lint.
 
-The zh-Hans benchmark is deliberately per word: 119 visible registered ops
+The zh-Hans benchmark is deliberately per word: 138 visible registered ops
 plus the four runtime event words, with one and only one example each. English
 and Portuguese are checked against the same runtime signatures and every
 attribute description/example they currently publish.
@@ -153,9 +153,9 @@ def main() -> int:
         zh_example_count += count
         if count != 1:
             failures.append(f"zh-Hans runtime.{key} ({word}) has {count} examples; expected exactly one")
-    if len(visible_ops) != 119 or len(runtime_docs) != 4:
-        failures.append(f"zh-Hans scope is {len(visible_ops)} ops + {len(runtime_docs)} runtime words; expected 119 + 4")
-    if len(public_words) != 123 or zh_example_count != len(public_words):
+    if len(visible_ops) != 138 or len(runtime_docs) != 4:
+        failures.append(f"zh-Hans scope is {len(visible_ops)} ops + {len(runtime_docs)} runtime words; expected 138 + 4")
+    if len(public_words) != 142 or zh_example_count != len(public_words):
         failures.append(f"zh-Hans words/examples mismatch: {len(public_words)} words, {zh_example_count} examples")
     if len(set(public_words)) != len(public_words):
         failures.append("zh-Hans public vocabulary contains duplicate word names")
@@ -265,8 +265,8 @@ def main() -> int:
             or key_visibility.get("attributes_before_last")
             or doc_usage(key_visibility) != expected_visibility_usage):
         failures.append("anim.keyVisibility docs must show channel switches before frame/object/state")
-    if len(docs) != 123:
-        failures.append(f"generated reference has {len(docs)} words; expected 123")
+    if len(docs) != 142:
+        failures.append(f"generated reference has {len(docs)} words; expected 142")
     for op_id in visible_ops:
         row = by_id.get(op_id)
         expected = example_list(packs["zh-Hans"]["ops"].get(op_id) or {})
@@ -290,8 +290,8 @@ def main() -> int:
         generated = json.loads(generated_path.read_text(encoding="utf-8"))
         generated_rows = generated.get("词") or []
         generated_by_id = {row["id"]: row for row in generated_rows}
-        if generated.get("词数") != 123 or len(generated_rows) != 123:
-            failures.append("checked-in docs/词典/词典.json is stale or does not contain 123 words")
+        if generated.get("词数") != 142 or len(generated_rows) != 142:
+            failures.append("checked-in docs/词典/词典.json is stale or does not contain 142 words")
         saved_visibility = generated_by_id.get("anim.keyVisibility")
         if (saved_visibility is None
                 or doc_usage(saved_visibility) != expected_visibility_usage):

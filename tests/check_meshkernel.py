@@ -104,7 +104,7 @@ def main() -> int:  # noqa: PLR0915
     check("prov 里新点标成 -1", prov["verts"][8:] == [-1] * 4)
 
     # ------------------------------------------------------ join / split
-    print("\n[合并 join / 分离 split]")
+    print("\n[合并 join / 连通岛 mesh_elements]")
     av, _ae, af = mk.cube(1.0)
     bv, _be, bf = mk.cube(1.0)
     bv = [[p[0] + 5, p[1], p[2]] for p in bv]
@@ -114,15 +114,15 @@ def main() -> int:  # noqa: PLR0915
     check("第二块的面下标整体平移过了", min(min(x) for x in jf[6:]) >= 8)
     check("合完两块都还是闭合的", not closed(jf), str(closed(jf)))
 
-    isl = mk.split_islands(jv, jf)
+    # 「分离元素」已经改成走 Blender 原生 separate，内核里不再自带拆分的循环；
+    # 这里验的是选择层真正在用的那份连通块计算，合并后必须还是两座岛。
+    isl = mk.mesh_elements(jv, [], jf)
     check("拆回 2 座岛", len(isl) == 2, str(len(isl)))
-    check("每座 8 点 6 面", all(len(p[0]) == 8 and len(p[1]) == 6 for p in isl))
-    check("第二座在 x=5 那边", abs(sum(p[0] for p in isl[1][0]) / 8 - 5) < 1e-6)
-    check("合完再拆，点一个不少",
-          sorted(tuple(round(q, 6) for q in p) for p in isl[0][0] + isl[1][0])
-          == sorted(tuple(round(q, 6) for q in p) for p in jv))
+    check("每座 8 个点", all(len(p["verts"]) == 8 for p in isl), str(isl))
+    check("第二座在 x=5 那边",
+          abs(sum(jv[i][0] for i in isl[1]["verts"]) / 8 - 5) < 1e-6)
     check("连通的网格拆不开（还是 1 座）",
-          len(mk.split_islands(av, af)) == 1)
+          len(mk.mesh_elements(av, [], af)) == 1)
 
     # ---------------------------------------------------------- smooth
     print("\n[网格平滑 smooth]")

@@ -115,6 +115,8 @@ def run_suite(args) -> None:
         ("13-点线面进阶.art", "zh-Hans"),
         ("14-节点流.art", "zh-Hans"),
         ("15-整批与层级.art", "zh-Hans"),
+        # 矢量 / 矩阵那一组是纯算术，替身 bpy 也能算 —— 值得在离线关里锁住。
+        ("19-矢量与矩阵.art", "zh-Hans"),
         # 09-12 靠 Blender 真解算刚体（逐帧 frame_set 后读 matrix_world），
         # 替身 bpy 没有物理引擎，跑了也只能得出全 false —— 放真机那关。
     ]

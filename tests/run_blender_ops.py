@@ -366,6 +366,78 @@ def _join_data_params() -> dict:
     return {"objects": [a, b]}
 
 
+def _separation_kept_world_centers() -> bool:
+    """两块的世界中心应正好是原 JoinA 与 JoinB（B 抬过 0.25 的顶点）。
+
+    原生 separate 保住了层级和 matrix_parent_inverse，才可能出现这种结果；
+    以前自己重建网格时靠手抄 location/rotation，父级一旋转就会错。
+    """
+    want = [
+        tuple(BASE["JoinA_world"][i] for i in range(3)),
+        (BASE["JoinB_world"][0], BASE["JoinB_world"][1], 0.03125),
+    ]
+    got = [_mesh_world_center(n) for n in ("Part_001", "Part_002")]
+    return all(
+        any(all(abs(g[i] - w[i]) < 1e-4 for i in range(3)) for w in want)
+        for g in got
+    ) and all(
+        any(all(abs(g[i] - w[i]) < 1e-4 for i in range(3)) for g in got)
+        for w in want
+    )
+
+
+def _prepare_convert_probe() -> None:
+    """转为网格的三件夹具：文本（FONT）、带倒角的曲线（CURVE）、带修改器的网格。"""
+    bpy.ops.object.text_add(location=(0, 27, 1))
+    bpy.context.object.name = "FontProbe"
+    bpy.ops.curve.primitive_bezier_circle_add(location=(4, 27, 1))
+    curve = bpy.context.object
+    curve.name = "CurveProbe"
+    curve.data.bevel_depth = 0.05
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(8, 27, 1))
+    mesh_probe = bpy.context.object
+    mesh_probe.name = "MeshProbe"
+    mesh_probe.modifiers.new("Bevel", "BEVEL").width = 0.1
+    # 父子层级 + 父级位移：转换后世界位置必须还在原地
+    root = bpy.data.objects.new("FontRoot", None)
+    bpy.context.scene.collection.objects.link(root)
+    root.location = (0, 27, 1)
+    bpy.ops.object.select_all(action="DESELECT")
+    curve.select_set(True)
+    root.select_set(True)
+    bpy.context.view_layer.objects.active = root
+    bpy.ops.object.parent_set(type="OBJECT", keep_transform=True)
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.ops.mesh.primitive_cube_add(location=(2, 3, 4))
+    matrix_probe = bpy.context.object
+    matrix_probe.name = "MatrixProbe"
+    matrix_probe.rotation_euler = (0, 0, math.radians(90))
+    bpy.context.view_layer.update()
+
+
+def _check_convert_rejects_no_mesh() -> bool:
+    """空物体没有可求值的网格 —— 必须报 bad_type，而不是默默返回 FINISHED。"""
+    try:
+        invoke("mesh.toMesh", {"objects": "FontRoot"}, {})
+    except Exception as exc:  # noqa: BLE001
+        return "bad_type" in str(exc) or "曲" in str(exc)
+    return False
+
+
+def _check_convert_case() -> None:
+    _prepare_convert_probe()
+    if not _check_convert_rejects_no_mesh():
+        raise AssertionError("转为网格 对空物体没有报 bad_type")
+
+
+def _matrix_near(rows, want, tol=1e-6) -> bool:
+    try:
+        return all(abs(float(rows[r][c]) - want[r][c]) < tol
+                   for r in range(4) for c in range(4))
+    except (TypeError, IndexError, KeyError, ValueError):
+        return False
+
+
 def _mesh_world_center(name: str) -> tuple[float, float, float]:
     ob = bpy.data.objects[name]
     if not ob.data.vertices:
@@ -1231,6 +1303,80 @@ CASES: list[tuple] = [
      lambda r: abs(r["location"][0] - 11.0) < 1e-5),
     ("mesh.rotate", {"objects": "JoinRoot", "rotation": [0, 0, 30]}, {},
      lambda r: abs(r["rotation"][2] - 30.0) < 1e-5),
+    # ------------------------------------------------ 转为网格 / 矢量与矩阵
+    (None, _check_convert_case, None, None),
+    ("mesh.toMesh", {"objects": "FontProbe"}, {},
+     lambda r: r["type"] == "MESH" and r["mesh"]["verts"] > 0
+     and r["name"] == "FontProbe"
+     and all(abs(r["worldLocation"][i] - want) < 1e-5
+             for i, want in enumerate((0.0, 27.0, 1.0)))),
+    # 曲线带倒角 → 网格；同一次调用里顺带把网格上的修改器应用掉
+    ("mesh.toMesh", {"objects": ["CurveProbe", "MeshProbe"]}, {},
+     lambda r: isinstance(r, list) and [x["name"] for x in r] == ["CurveProbe", "MeshProbe"]
+     and all(x["type"] == "MESH" and x["mesh"]["verts"] > 0 for x in r)
+     and bpy.data.objects["CurveProbe"].parent is bpy.data.objects["FontRoot"]
+     and abs(bpy.data.objects["CurveProbe"].matrix_world.translation[0] - 4.0) < 1e-4
+     and len(bpy.data.objects["MeshProbe"].modifiers) == 0
+     and r[1]["mesh"]["verts"] >= 24),
+    # 转换后的文本能立刻挤出 —— 这正是「曲线 / 文件导入的物体挤不动」的解法
+    ("mesh.selectAll", {"objects": "FontProbe"}, {"faces": True}, None),
+    ("mesh.extrude", {"objects": "FontProbe", "offset": 0.2}, {"faces": True},
+     lambda r: r.get("extruded", 0) > 0
+     and bpy.data.objects["FontProbe"].type == "MESH"),
+    ("vec.add", {"vector": [0, 0, 1], "other": [0, 1, 0]}, {},
+     lambda r: r == [0.0, 1.0, 1.0]),
+    ("vec.sub", {"vector": [2, 0, 0], "other": [0, 1, 0]}, {},
+     lambda r: r == [2.0, -1.0, 0.0]),
+    ("vec.scale", {"vector": [1, 2, 3], "factor": 2}, {},
+     lambda r: r == [2.0, 4.0, 6.0]),
+    ("vec.dot", {"vector": [1, 0, 0], "other": [0, 0, 1]}, {}, lambda r: r == 0.0),
+    ("vec.cross", {"vector": [1, 0, 0], "other": [0, 1, 0]}, {},
+     lambda r: r == [0.0, 0.0, 1.0]),
+    ("vec.length", {"vector": [3, 4, 0]}, {}, lambda r: r == 5.0),
+    ("vec.normalize", {"vector": [0, 0, 5]}, {}, lambda r: r == [0.0, 0.0, 1.0]),
+    ("vec.lerp", {"vector": [0, 0, 0], "other": [10, 0, 0], "factor": 0.25}, {},
+     lambda r: r == [2.5, 0.0, 0.0]),
+    ("vec.angle", {"vector": [1, 0, 0], "other": [0, 1, 0]}, {}, lambda r: r == 90.0),
+    ("vec.parts", {"vector": [3, 4, 0]}, {},
+     lambda r: r["x"] == 3.0 and r["y"] == 4.0 and r["z"] == 0.0 and r["length"] == 5.0),
+    # 绕 +Z 转 90 度：X 轴转到 Y 轴上
+    ("rot.axis", {"vector": [1, 0, 0], "axis": [0, 0, 1], "angle": 90}, {},
+     lambda r: all(abs(r[i] - want) < 1e-6 for i, want in enumerate((0.0, 1.0, 0.0)))),
+    ("rot.euler", {"vector": [1, 0, 0], "rotation": [0, 0, 90]}, {},
+     lambda r: all(abs(r[i] - want) < 1e-6 for i, want in enumerate((0.0, 1.0, 0.0)))),
+    ("matrix.compose", {"location": [0, 0, 1], "rotation": [0, 0, 90],
+                        "scale": [1, 1, 1]}, {},
+     lambda r: _matrix_near(r, [[0, -1, 0, 0], [1, 0, 0, 0],
+                                [0, 0, 1, 1], [0, 0, 0, 1]])),
+    ("matrix.compose", {"location": [0, 0, 1], "rotation": [0, 0, 90],
+                        "scale": None}, {},
+     lambda r: _matrix_near(r, [[0, -1, 0, 0], [1, 0, 0, 0],
+                                [0, 0, 1, 1], [0, 0, 0, 1]])),
+    ("matrix.decompose", {"matrix": [[0, -1, 0, 1], [1, 0, 0, 2],
+                                     [0, 0, 1, 3], [0, 0, 0, 1]]}, {},
+     lambda r: all(abs(r["location"][i] - w) < 1e-6 for i, w in enumerate((1, 2, 3)))
+     and abs(r["rotation"][2] - 90.0) < 1e-4
+     and all(abs(r["scale"][i] - 1.0) < 1e-6 for i in range(3))),
+    ("matrix.multiply", {"matrix": [[1, 0, 0, 1], [0, 1, 0, 0],
+                                    [0, 0, 1, 0], [0, 0, 0, 1]],
+                         "other": [[0, -1, 0, 0], [1, 0, 0, 0],
+                                   [0, 0, 1, 0], [0, 0, 0, 1]]}, {},
+     lambda r: _matrix_near(r, [[0, -1, 0, 1], [1, 0, 0, 0],
+                                [0, 0, 1, 0], [0, 0, 0, 1]])),
+    # 缩放 2 + 平移 5 的逆：缩放 0.5，平移 -2.5
+    ("matrix.inverse", {"matrix": [[2, 0, 0, 5], [0, 2, 0, 0],
+                                   [0, 0, 2, 0], [0, 0, 0, 1]]}, {},
+     lambda r: _matrix_near(r, [[0.5, 0, 0, -2.5], [0, 0.5, 0, 0],
+                                [0, 0, 0.5, 0], [0, 0, 0, 1]])),
+    ("matrix.transform", {"matrix": [[0, -1, 0, 0], [1, 0, 0, 0],
+                                     [0, 0, 1, 5], [0, 0, 0, 1]],
+                          "point": [1, 0, 0]}, {},
+     lambda r: all(abs(r[i] - want) < 1e-6 for i, want in enumerate((0.0, 1.0, 5.0)))),
+    # 物体矩阵读的是世界矩阵：MatrixProbe 放在 (2 3 4)、绕 Z 转 90 度
+    ("object.matrix", {"object": "MatrixProbe"}, {},
+     lambda r: r["name"] == "MatrixProbe"
+     and _matrix_near(r["matrix"], [[0, -1, 0, 2], [1, 0, 0, 3],
+                                    [0, 0, 1, 4], [0, 0, 0, 1]], tol=1e-5)),
     (None, _capture_join_world, None, None),
     # 字典流里的点数组真的参与合并；B 件故意抬一个顶点 0.25。
     # 合并后再分离，检查父子层级和世界几何都保住。
@@ -1240,6 +1386,8 @@ CASES: list[tuple] = [
      and faces("Joined") == 12 and r.get("parent") == "JoinRoot"
      and all(abs(r["worldLocation"][i] - BASE["JoinA_world"][i]) < 1e-5
              for i in range(3))),
+    # 走的是原生 separate(LOOSE)：哪一块留在原物体上由 Blender 决定，所以只验
+    # 「两块都在、面数/点数对、父级和世界中心都对」，不锁死顺序。
     ("mesh.separate", {"object": "Joined"}, {"name": "Part_###"},
      lambda r: len(r) == 2 and has("Part_001") and has("Part_002")
      and all(faces(n) == 6 for n in ("Part_001", "Part_002"))
@@ -1247,11 +1395,7 @@ CASES: list[tuple] = [
              for n in ("Part_001", "Part_002"))
      and all(bpy.data.objects[n].parent is bpy.data.objects["JoinRoot"]
              for n in ("Part_001", "Part_002"))
-     and all(abs(_mesh_world_center("Part_001")[i] - BASE["JoinA_world"][i]) < 1e-4
-             for i in range(3))
-     and all(abs(_mesh_world_center("Part_002")[i] - expected) < 1e-4
-             for i, expected in enumerate((BASE["JoinB_world"][0],
-                                           BASE["JoinB_world"][1], 0.03125)))),
+     and _separation_kept_world_centers()),
     # ----------------------------------------------- 点 / 边 / 面：成批读写
     # 成批移动：一次选中 3 个点并给一个目标坐标，三点都应到达同一位置。
     ("mesh.selectIndices", {"object": "Grid", "indices": [0, 1, 2]},

@@ -4,8 +4,8 @@
 一句话怎么解释、例子长什么样，都在这里一行一行定下来。
 
 ```bash
-python3 tools/authoring/zh.py addon/arturo_blender/vocab/zh-Hans.json   # 122 个 op 词条
-python3 tools/authoring/en.py addon/arturo_blender/vocab/en.json        # 122 个 op 词条
+python3 tools/authoring/zh.py addon/arturo_blender/vocab/zh-Hans.json   # 141 个 op 词条
+python3 tools/authoring/en.py addon/arturo_blender/vocab/en.json        # 141 个 op 词条
 python3 tools/authoring/pt.py addon/arturo_blender/vocab/pt-BR.json     # 16 个葡语翻译（其余回退到规范名）
 ```
 
