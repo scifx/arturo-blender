@@ -616,11 +616,12 @@ def _set_object_world_position(ob, point):
     try:
         import bpy  # noqa: PLC0415
         from mathutils import Vector  # noqa: PLC0415
-        bpy.context.view_layer.update()
+        # 批内父物体先动过的话，这个子的 matrix_world 还是旧的 —— 强制刷。
+        _bl.sync(force=getattr(ob, "parent", None) is not None)
         matrix = ob.matrix_world.copy()
         matrix.translation = Vector(point)
         ob.matrix_world = matrix
-        bpy.context.view_layer.update()
+        _bl.sync()
     except Exception:  # noqa: BLE001 —— fake bpy / objects without writable matrices
         parent = getattr(ob, "parent", None)
         ob.location = (tuple(point) if parent is None
@@ -630,10 +631,8 @@ def _set_object_world_position(ob, point):
 def _object_world_location(ob):
     # 创建/刚变换对象后，Blender 的 matrix_world 可能还停留在上一轮依赖图；
     # 先刷新再读，否则增量移动会把旧的零点当作当前位置。
-    try:
-        _bl.bpy().context.view_layer.update()
-    except Exception:  # noqa: BLE001 —— fake bpy / 无依赖图的环境
-        pass
+    # 批内逐项不再重复刷（O(N²)），只有挂了父物体的才强制刷。
+    _bl.sync(force=getattr(ob, "parent", None) is not None)
     return tuple(float(c) for c in _bl._world_xyz(ob))
 
 
@@ -676,13 +675,12 @@ def _set_object_scale(ob, factor, incremental: bool, space: str):
         return
     try:
         from mathutils import Matrix  # noqa: PLC0415
-        bpy = _bl.bpy()
-        bpy.context.view_layer.update()
+        _bl.sync(force=getattr(ob, "parent", None) is not None)
         location, rotation, current = ob.matrix_world.decompose()
         scale = tuple(float(current[i]) * factor[i] if incremental else factor[i]
                       for i in range(3))
         ob.matrix_world = Matrix.LocRotScale(location, rotation, scale)
-        bpy.context.view_layer.update()
+        _bl.sync()
     except Exception:  # noqa: BLE001 —— fake bpy fallback
         current = tuple(float(c) for c in ob.scale)
         ob.scale = tuple(current[i] * factor[i] if incremental else factor[i]
@@ -693,14 +691,13 @@ def _set_object_rotation(ob, rotation, incremental: bool, space: str):
     angles = tuple(float(c) for c in rotation)
     try:
         from mathutils import Euler, Matrix  # noqa: PLC0415
-        bpy = _bl.bpy()
-        bpy.context.view_layer.update()
+        _bl.sync(force=getattr(ob, "parent", None) is not None)
         location, current_rotation, scale = ob.matrix_world.decompose()
         delta = Euler(tuple(math.radians(c) for c in angles), "XYZ").to_quaternion()
         if space == "LOCAL" and not incremental:
             # 绝对局部角直接写进对象自身的旋转通道。
             ob.rotation_euler = tuple(math.radians(c) for c in angles)
-            bpy.context.view_layer.update()
+            _bl.sync()
         else:
             if incremental:
                 new_rotation = (current_rotation @ delta if space == "LOCAL"
@@ -708,7 +705,7 @@ def _set_object_rotation(ob, rotation, incremental: bool, space: str):
             else:
                 new_rotation = delta
             ob.matrix_world = Matrix.LocRotScale(location, new_rotation, scale)
-            bpy.context.view_layer.update()
+            _bl.sync()
     except Exception:  # noqa: BLE001 —— fake bpy fallback
         radians = tuple(math.radians(c) for c in angles)
         current = tuple(float(c) for c in ob.rotation_euler)
@@ -789,18 +786,19 @@ def mesh_move(objects, position, verts=False, edges=False, faces=False,
                 _position_count_error("mesh.move", "position", len(obs), len(pos_rows))
             targets = pos_rows
         out = []
-        for ob, target in zip(obs, targets):
-            if incremental:
-                delta = (target if space == "WORLD"
-                         else _object_local_direction_to_world(ob, target))
-                current = _object_world_location(ob)
-                _set_object_world_position(ob, tuple(current[i] + delta[i]
-                                                     for i in range(3)))
-            elif space == "LOCAL":
-                ob.location = tuple(target)
-            else:
-                _set_object_world_position(ob, target)
-            out.append(dict(_bl.obj_info(ob, with_mesh=False), moved=1))
+        with _bl.batch_sync():
+            for ob, target in zip(obs, targets):
+                if incremental:
+                    delta = (target if space == "WORLD"
+                             else _object_local_direction_to_world(ob, target))
+                    current = _object_world_location(ob)
+                    _set_object_world_position(ob, tuple(current[i] + delta[i]
+                                                         for i in range(3)))
+                elif space == "LOCAL":
+                    ob.location = tuple(target)
+                else:
+                    _set_object_world_position(ob, target)
+                out.append(dict(_bl.obj_info(ob, with_mesh=False), moved=1))
         return _bl.shaped(objects, out)
 
     total_groups = sum(len(_selection_groups(ob, kind)[3]) for ob in obs)
@@ -869,9 +867,10 @@ def mesh_scale(objects, factor, verts=False, edges=False, faces=False,
     obs = _bl.resolve_objects(objects)
     out = []
     if kind == "object":
-        for ob in obs:
-            _set_object_scale(ob, values, increment, space)
-            out.append(dict(_bl.obj_info(ob, with_mesh=False), scaled=1))
+        with _bl.batch_sync():
+            for ob in obs:
+                _set_object_scale(ob, values, increment, space)
+                out.append(dict(_bl.obj_info(ob, with_mesh=False), scaled=1))
     else:
         for ob in obs:
             out.append(_component_rotate_or_scale(ob, kind, values, space, None,
@@ -896,9 +895,10 @@ def mesh_rotate(objects, rotation, verts=False, edges=False, faces=False,
     obs = _bl.resolve_objects(objects)
     out = []
     if kind == "object":
-        for ob in obs:
-            _set_object_rotation(ob, angles, increment, space)
-            out.append(dict(_bl.obj_info(ob, with_mesh=False), rotated=1))
+        with _bl.batch_sync():
+            for ob in obs:
+                _set_object_rotation(ob, angles, increment, space)
+                out.append(dict(_bl.obj_info(ob, with_mesh=False), rotated=1))
     else:
         for ob in obs:
             out.append(_component_rotate_or_scale(ob, kind, angles, space, None,
