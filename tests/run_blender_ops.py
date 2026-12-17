@@ -482,6 +482,35 @@ def _set_component_selection(name: str, kind: str, indices: list[int]) -> None:
     _bl.sync_selection_flags(ob)
 
 
+def _prepare_rip_probes() -> None:
+    """断开 / 封口用的立方体：一个选面、一个选边、一个选点，外加一个批量用。"""
+    active = bpy.context.object
+    if active is not None and getattr(active, "mode", "OBJECT") != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    specs = (("RipFaceProbe", (60.0, 0.0, 0.0), "faces"),
+             ("RipFaceProbe2", (64.0, 0.0, 0.0), "faces"),
+             ("RipEdgeProbe", (68.0, 0.0, 0.0), "edges"),
+             ("RipVertProbe", (72.0, 0.0, 0.0), "verts"))
+    for name, at, kind in specs:
+        bpy.ops.mesh.primitive_cube_add(size=2.0, location=at)
+        ob = bpy.context.object
+        ob.name = name
+        if kind == "faces":
+            _bl.set_selection(name, "faces", [0])
+        elif kind == "verts":
+            _bl.set_selection(name, "verts", [0])
+        else:
+            me = ob.data
+            corner = list(me.polygons[0].vertices)
+            wanted = {tuple(sorted((corner[i], corner[(i + 1) % len(corner)])))
+                      for i in range(len(corner))}
+            _bl.set_selection(name, "edges",
+                              [i for i, e in enumerate(me.edges)
+                               if tuple(sorted(e.vertices)) in wanted])
+        _bl.sync_selection_flags(ob)
+    print("  ✓ 备好 4 个断开用的立方体（选面 / 选面 / 选边 / 选点）", flush=True)
+
+
 def _prepare_ring_select_probe() -> None:
     """Create a 4×4 quad grid with stable vertex, edge and face indices."""
     name = "RingSelectProbe"
@@ -1418,6 +1447,53 @@ CASES: list[tuple] = [
      == [1, 5, 9, 13]),
     (None, _check_ring_select_validation, None, None),
     (None, _cleanup_ring_select_probe, None, None),
+    # ------------------------------------------------ 断开 / 选择边界 / 封口
+    (None, _prepare_rip_probes, None, None),
+    # 完好的立方体是闭合的：一条边界边都没有
+    ("mesh.selectBoundary", {"objects": "RipFaceProbe2"}, {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 0),
+    # 断开一个面：面数不变、点 +4、分成 2 座岛
+    ("mesh.rip", {"objects": "RipFaceProbe"}, {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("ripped") == 1
+     and r.get("split") == 4 and r.get("islands") == 2
+     and len(bpy.data.objects["RipFaceProbe"].data.vertices) == 12
+     and faces("RipFaceProbe") == 6),
+    # 断开处两圈边界（洞一圈 + 断下来的那面一圈）= 8 条边
+    ("mesh.selectBoundary", {"objects": "RipFaceProbe"}, {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("count") == 8),
+    ("mesh.selectBoundary", {"objects": "RipFaceProbe"}, {"faces": True},
+     lambda r: r.get("kind") == "faces" and r.get("count") == 5),
+    ("mesh.selectBoundary", {"objects": "RipFaceProbe"}, {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("count") == 8),
+    ("mesh.selectBoundary", {"objects": "RipFaceProbe"}, {"edges": True, "cancel": True},
+     lambda r: r.get("count") == 0),
+    # 封口：洞补上，断下来的那块本来就盖着，不重复补
+    ("mesh.capHoles", {"objects": "RipFaceProbe"}, {},
+     lambda r: r.get("capped") == 1 and faces("RipFaceProbe") == 7),
+    ("mesh.capHoles", {"objects": "RipFaceProbe"}, {},
+     lambda r: r.get("capped") == 0),
+    # 只限选区 / 最大边数：没选中就不补，边数超了也不补
+    ("mesh.rip", {"objects": "RipFaceProbe2"}, {"faces": True}, None),
+    ("mesh.capHoles", {"objects": "RipFaceProbe2"}, {"selectedOnly": True},
+     lambda r: r.get("capped") == 0),
+    ("mesh.capHoles", {"objects": "RipFaceProbe2"}, {"maxSides": 3},
+     lambda r: r.get("capped") == 0),
+    ("mesh.capHoles", {"objects": "RipFaceProbe2"}, {"maxSides": 8},
+     lambda r: r.get("capped") == 1 and faces("RipFaceProbe2") == 7),
+    # 断开选中的边 ≡ 断开那个面；断开一个顶点只掰开角，不散成几块
+    ("mesh.rip", {"objects": "RipEdgeProbe"}, {"edges": True},
+     lambda r: r.get("kind") == "edges" and r.get("split") == 4
+     and r.get("islands") == 2),
+    ("mesh.rip", {"objects": "RipVertProbe"}, {"verts": True},
+     lambda r: r.get("kind") == "verts" and r.get("split") == 2
+     and r.get("islands") == 1 and len(bpy.data.objects["RipVertProbe"].data.vertices) == 10),
+    # 一批各断各的（R9）：两条记录，互不影响
+    ("mesh.rip", {"objects": ["RipEdgeProbe", "RipVertProbe"]}, {"faces": False},
+     lambda rows: isinstance(rows, list) and len(rows) == 2),
+    # 断下来那块真能被「分离元素」拿走
+    ("mesh.separate", {"objects": "RipFaceProbe"}, {"name": "RipPart_###"},
+     lambda rows: isinstance(rows, list) and len(rows) == 2),
+
     # ---------------------------------------------------------- 点 / 边 / 面编辑
     ("mesh.extrude", {"objects": "Box", "offset": 0.5}, {"keepSelection": True},
      lambda r: faces("Box") > 6),

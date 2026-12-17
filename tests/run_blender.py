@@ -105,7 +105,7 @@ def main() -> int:
         ("06-workflow.en.art", "en"),
         ("07-批量.art", "zh-Hans"),
         ("08-物理.art", "zh-Hans"),
-        # 09-12 要真的解算物理，替身 bpy 跑不了，只在真机这一关出现
+        # 09-12 要真的解算物理：这一关是唯一跑它们的地方
         ("09-落体.art", "zh-Hans"),
         ("10-斜坡.art", "zh-Hans"),
         ("11-约束.art", "zh-Hans"),
@@ -118,6 +118,7 @@ def main() -> int:
         ("18-海巡搜救直升机.art", "zh-Hans"),
         ("19-矢量与矩阵.art", "zh-Hans"),
         ("20-批量数学驱动网格.art", "zh-Hans"),
+        ("21-断开口再封口.art", "zh-Hans"),
     ]
 
     for name, locale in examples:
@@ -167,6 +168,26 @@ def main() -> int:
 def verify(name: str) -> None:
     """直接检查真实 Blender 场景。"""
     d = bpy.data
+    if name.startswith("21"):
+        # 断开 → 封口 → 分离 → 挤出的闭环：场景里该有两块东西，
+        # 一块是补好的立方体（6 面 8 点），一块是加了厚的薄片（5 面 8 点）。
+        cube = d.objects.get("片_001")
+        slab = d.objects.get("片_002")
+        check("21 · 分离出两块：补好的立方体 + 取下来的那块面",
+              cube is not None and slab is not None,
+              f"{[o.name for o in d.objects]}")
+        if cube is not None and slab is not None:
+            cube_shape = (len(cube.data.vertices), len(cube.data.polygons))
+            slab_shape = (len(slab.data.vertices), len(slab.data.polygons))
+            check("21 · 立方体被补回 6 面 8 点（洞补上了，块面没重复补）",
+                  cube_shape == (8, 6), str(cube_shape))
+            check("21 · 薄片挤成一块板：8 点 5 面", slab_shape == (8, 5),
+                  str(slab_shape))
+            check("21 · 薄片被挪到了立方体上方",
+                  slab.location.z > 0.5, f"z={slab.location.z:.3f}")
+            check("21 · 两块网格都通过 Blender 自校验",
+                  cube.data.validate() is False and slab.data.validate() is False)
+
     if name.startswith("18"):
         body = d.objects.get("SAR_Fuselage")
         check("18 · 放样机身与主相机都在场上",

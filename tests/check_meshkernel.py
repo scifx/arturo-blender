@@ -166,6 +166,84 @@ def main() -> int:  # noqa: PLR0915
     check("格子比模型还大就塌到个位数", len(bigv) <= 8 and len(bigf) <= 2,
           f"{len(bigv)} 点 {len(bigf)} 面")
 
+    # ------------------------------------------- 断开 / 边界 / 封口
+    print("\n[断开 rip / 边界 / 封口]")
+    rv, _re, rf = mk.cube(2.0)
+    redges = mk.derive_edges(rf)
+
+    # 面层级：一块面从立方体上断开 —— 点 +4、面不变、两座岛
+    nv, ne, nf, changed, split, islands = mk.rip(rv, redges, rf, "faces", [0])
+    check("断开一个面：面数不变（只是不再共享点）", len(nf) == 6, str(len(nf)))
+    check("断开一个面：多出 4 个坐标重合的点", split == 4 and len(nv) == 12,
+          f"split={split} 点={len(nv)}")
+    check("断开一个面：分成了 2 座岛", islands == 2, str(islands))
+    check("断开一个面：断下来的是选中的那张", changed == [0], str(changed))
+    check("断开处两侧坐标完全重合",
+          all(any(mk.length(mk.sub(nv[a], nv[b])) < 1e-12 for b in range(12))
+              for a in range(8, 12)))
+    check("断开后原来那圈共享边各贴一个面（立方体开了个口）",
+          len(mk.boundary_edges(ne, nf)) == 8, str(len(mk.boundary_edges(ne, nf))))
+
+    # 边层级：选中同一个面的 4 条边，结果必须和面层级一致
+    face0 = rf[0]
+    keys = {tuple(sorted((face0[i], face0[(i + 1) % len(face0)]))) for i in range(4)}
+    eidx = [i for i, e in enumerate(redges) if tuple(sorted(e)) in keys]
+    ev, ee, ef, echanged, esplit, eislands = mk.rip(rv, redges, rf, "edges", eidx)
+    check("断开 4 条边 ≡ 断开那个面（点数、岛数、断下来的面都一样）",
+          esplit == split and eislands == islands and echanged == changed,
+          f"{esplit}/{eislands}/{echanged}")
+
+    # 点层级：掰开一个角 —— 三张面各拿一个点，但不散成几块
+    vv, _ve, vf, vchanged, vsplit, vislands = mk.rip(rv, redges, rf, "verts", [0])
+    check("断开一个顶点：拆成 3 份（2 个副本）", vsplit == 2 and len(vv) == 10,
+          f"split={vsplit} 点={len(vv)}")
+    check("断开一个顶点：面仍然连着（还是 1 座岛）", vislands == 1, str(vislands))
+    check("断开一个顶点：动到 2 张面", len(vchanged) == 2, str(vchanged))
+
+    # 全选 / 不选：都没有可切的边界，必须原样返回
+    allv, alle, allf, allchanged, allsplit, _ = mk.rip(
+        rv, redges, rf, "faces", list(range(len(rf))))
+    check("全选断开 = 什么都不发生",
+          allsplit == 0 and allchanged == [] and allf == [tuple(f) for f in rf])
+    nonev, _nonee, nonef, nonechanged, nonesplit, noneislands = mk.rip(
+        rv, redges, rf, "faces", [])
+    check("没选东西断开 = 什么都不发生",
+          nonesplit == 0 and nonechanged == [] and noneislands == 1)
+    check("断开不改坐标（原样还回来是同一批点）",
+          all(mk.length(mk.sub(a, b)) < 1e-12 for a, b in zip(allv, rv)))
+
+    # 边界边：立方体本身没有边界，切开一片之后才有
+    check("完好的立方体没有边界边", mk.boundary_edges(redges, rf) == [])
+    check("断开处恰好两圈边界（洞一圈 + 断下来的那面一圈）",
+          len(mk.boundary_loops(ne, nf)) == 2, str(len(mk.boundary_loops(ne, nf))))
+
+    # 封口：洞补上，断下来的那面不重复补
+    cf2, added = mk.fill_holes(nv, ne, nf)
+    check("封口补 1 张面（只补真正的洞）", added == [6], str(added))
+    check("补完立方体那半仍然闭合：只剩断下来那块面的 4 条边界",
+          len(mk.boundary_edges(mk.derive_edges(cf2), cf2)) == 4,
+          str(len(mk.boundary_edges(mk.derive_edges(cf2), cf2))))
+    # 补出来的面必须和它补掉的那张面同向（法线朝外，不是朝里）
+    check("补出来的面和被它补掉的那张面同向",
+          mk.dot(mk.face_normal(nv, cf2[6]), mk.face_normal(rv, rf[0])) > 0.99,
+          str(mk.face_normal(nv, cf2[6])))
+    check("再封一次什么都不补（洞已经补完了）",
+          mk.fill_holes(nv, ne, cf2)[1] == [])
+    check("最大边数挡住大洞",
+          mk.fill_holes(nv, ne, nf, max_sides=3)[1] == [])
+    loops = mk.boundary_loops(ne, nf)
+    def loop_keys(loop):
+        return {tuple(sorted((int(loop[i]), int(loop[(i + 1) % len(loop)]))))
+                for i in range(len(loop))}
+    check("只限选区：空选区什么都不补",
+          mk.fill_holes(nv, ne, nf, only_edges=set())[1] == [])
+    check("只限选区：整片边界都选中就补那 1 张",
+          len(mk.fill_holes(nv, ne, nf,
+                            only_edges=set().union(*[loop_keys(l) for l in loops]))[1]) == 1)
+    one_loop = loop_keys(loops[0])
+    check("只限选区：漏掉一圈里的一条边就不补",
+          mk.fill_holes(nv, ne, nf, only_edges=one_loop - {sorted(one_loop)[0]})[1] == [])
+
     print("\n" + "=" * 72)
     print(f"通过 {len(OK)} 项，失败 {len(BAD)} 项")
     for b in BAD:
