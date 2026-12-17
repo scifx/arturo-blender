@@ -155,44 +155,65 @@ def _look_at(eye, target):
         return (rx, 0.0, rz)
 
 
-@op("render.light", args=(A("type", "string",
-                            "灯型 ID：POINT/SUN/SPOT/AREA；中文别名：点光/日光/太阳/聚光/面光/区域光，"
-                            "英文别名：point/sun/spot/area",
-                            choices=LIGHT_TYPE_IDS),
-                          A("location", "vec3", "放在哪 [x y z]"),
-                          A("energy", "number", "亮度（瓦）")),
+@op("render.light",
+    args=(A("type", "string",
+            "灯型 ID：POINT/SUN/SPOT/AREA；中文别名：点光/日光/太阳/聚光/面光/区域光，"
+            "英文别名：point/sun/spot/area",
+            choices=LIGHT_TYPE_IDS),
+          A("location", "any", "放在哪 [x y z]；给一批位置就布一排灯"),
+          A("energy", "number", "亮度（瓦）")),
     opts=(O("color", "color", None, "灯光颜色"),
           O("size", "number", None, "面光源尺寸 / 光斑大小"),
-          O("name", "string", None, "灯光名称")),
-    returns="dict", doc="布一盏灯",
-    examples=('添加灯光 "面光" [4 -4 6] 900',))
+          O("name", "string", None, "灯光名称（一批时用 ### 模板，如 灯_###）")),
+    returns="any", doc="布一盏灯；给一批位置就布一排（.名称 支持 ### 模板）",
+    examples=('添加灯光 "面光" [4 -4 6] 900',
+              '添加灯光.名称: "灯_###" "点光" [[0 0 3] [2 0 3]] 200'))
 def render_light(type, location=None, energy=None, color=None, size=None, name=None):  # noqa: A002
     raw = str(type).strip()
-    type = LIGHT_TYPES.get(raw.lower(), LIGHT_TYPES.get(raw, raw.upper()))  # noqa: A001
+    kind = LIGHT_TYPES.get(raw.lower(), LIGHT_TYPES.get(raw, raw.upper()))  # noqa: A001
     b = _bl.bpy()
-    ltype = str(type).upper()
-    lname = name or ltype.title()
-    ob = b.data.objects.get(lname)
-    if ob is None or getattr(ob, "type", "") != "LIGHT":
-        data = b.data.lights.new(lname, type=ltype)
-        ob = b.data.objects.new(lname, data)
-        _bl.target_collection().objects.link(ob)
-    else:
-        try:
-            ob.data.type = ltype
-        except Exception:  # noqa: BLE001
-            pass
-    if location is not None:
-        ob.location = tuple(location)
-    if energy is not None:
-        ob.data.energy = float(energy)
-    if color is not None:
-        ob.data.color = tuple(color[:3])
-    if size is not None and hasattr(ob.data, "size"):
-        ob.data.size = float(size)
-    return {"name": ob.name, "type": ltype,
-            "location": [round(float(c), 6) for c in ob.location],
-            "energy": float(getattr(ob.data, "energy", 0.0))}
+    ltype = str(kind).upper()
+
+    spots = [None] if location is None else _bl.vec3_rows(
+        location, op_id="render.light", param="location")
+    total = len(spots)
+
+    def one(spot, label):
+        ob = b.data.objects.get(label)
+        if ob is None or getattr(ob, "type", "") != "LIGHT":
+            data = b.data.lights.new(label, type=ltype)
+            ob = b.data.objects.new(label, data)
+            _bl.target_collection().objects.link(ob)
+        else:
+            try:
+                ob.data.type = ltype
+            except Exception:  # noqa: BLE001
+                pass
+        if spot is not None:
+            ob.location = tuple(spot)
+        if energy is not None:
+            ob.data.energy = float(energy)
+        if color is not None:
+            ob.data.color = tuple(color[:3])
+        if size is not None and hasattr(ob.data, "size"):
+            ob.data.size = float(size)
+        return {"name": ob.name, "type": ltype,
+                "location": [round(float(c), 6) for c in ob.location],
+                "energy": float(getattr(ob.data, "energy", 0.0))}
+
+    out = []
+    for i, spot in enumerate(spots):
+        if spot is not None and (not isinstance(spot, (list, tuple)) or len(spot) != 3):
+            raise OpError("bad_type", op="render.light", param="location",
+                          expect="三维坐标 [x y z]", got=str(spot))
+        if name and "###" in name:
+            label = name.replace("###", f"{i + 1:03d}")
+        elif name and total > 1:
+            label = f"{name}_{i + 1:02d}"
+        else:
+            label = name or ltype.title()
+        out.append(one(spot, label))
+    return out[0] if len(out) == 1 else out
 
 
 @op("render.world", args=(A("color", "color", "背景色"),

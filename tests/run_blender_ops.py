@@ -197,13 +197,13 @@ def _check_mirror_axis_switches() -> None:
         helper_names.append(mod.mirror_object.name)
 
         removable_helper_name = helpers[-1].name
-        invoke("modifier.remove", {"object": target.name, "name": "Mirror-default"}, {})
+        invoke("modifier.remove", {"objects": target.name, "name": "Mirror-default"}, {})
         if bpy.data.objects.get(removable_helper_name) is not None:
             raise AssertionError("modifier.remove left its hidden mirror helper behind")
 
         apply_mod = target.modifiers["Mirror-xz"]
         apply_helper_name = apply_mod.mirror_object.name
-        invoke("modifier.apply", {"object": target.name}, {"name": "Mirror-xz"})
+        invoke("modifier.apply", {"objects": target.name}, {"name": "Mirror-xz"})
         if bpy.data.objects.get(apply_helper_name) is not None:
             raise AssertionError("modifier.apply left its hidden mirror helper behind")
 
@@ -311,7 +311,7 @@ def _loop_seed_params() -> dict:
         a, b = (me.vertices[i].co for i in edge.vertices)
         if (abs(a.x - b.x) < 1e-6 and abs(a.y - b.y) < 1e-6
                 and abs(a.z - b.z) > 1.9):
-            return {"object": "Loop", "indices": [edge.index]}
+            return {"objects": "Loop", "indices": [edge.index]}
     raise AssertionError("Loop 夹具里没有轴向边")
 
 
@@ -506,10 +506,10 @@ def _check_ring_select_validation() -> None:
     """Reject empty/disconnected seeds and conflicting selection modes."""
     name = "RingSelectProbe"
     cases = [
-        ({"object": name, "indices": []}, {"edges": True}, "indices"),
-        ({"object": name, "indices": [0, 24]}, {"verts": True}, "indices"),
-        ({"object": name, "indices": [0, 15]}, {"faces": True}, "indices"),
-        ({"object": name, "indices": [5, 6]},
+        ({"objects": name, "indices": []}, {"edges": True}, "indices"),
+        ({"objects": name, "indices": [0, 24]}, {"verts": True}, "indices"),
+        ({"objects": name, "indices": [0, 15]}, {"faces": True}, "indices"),
+        ({"objects": name, "indices": [5, 6]},
          {"verts": True, "edges": True}, "selectionKind"),
     ]
     for op_id in ("mesh.selectRing", "mesh.selectLoop"):
@@ -813,12 +813,397 @@ def _check_read_batch() -> None:
           invoke("modifier.list", {"objects": a}, {}) == [])
     check("列出修改器 空表进空表出", invoke("modifier.list", {"objects": []}, {}) == [])
 
-    invoke("anim.keyLocation", {"object": b, "frame": 1,
+    invoke("anim.keyLocation", {"objects": b, "frame": 1,
                                 "location": [4, 0, 0]}, {})
     keys = invoke("anim.keys", {"objects": [a, b, c]}, {})
     check("列出关键帧 一批 → 平铺且只含有关键帧的物体",
           keys and all(k["object"] == b for k in keys), str([k.get("object") for k in keys]))
     check("列出关键帧 空表进空表出", invoke("anim.keys", {"objects": []}, {}) == [])
+
+
+# ------------------------------------------- 选区的批量语义（R9 不串味）
+def _check_select_batch() -> None:
+    """九个选区词：一批物体各自选各自的，谁也别把选区漏给下一个（R9）。
+
+    这条比「能不能跑」重要得多：批量选区最容易出的错是「拿第一个物体的
+    编号表/选区套给整批」。所以断言全部落在**逐物体的选区内容**上，
+    而不是只看返回了几个字典。
+    """
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    def quad(name, size, at):
+        invoke("mesh.fromData",
+               {"verts": [[0, 0, 0], [size, 0, 0], [size, size, 0], [0, size, 0]],
+                "faces": [[0, 1, 2, 3]], "location": at}, {"name": name})
+        return name
+
+    a = quad("SB_A", 1.0, (0, 0, 0))
+    b = quad("SB_B", 2.0, (6, 0, 0))          # 面积是 a 的 4 倍
+    batch = [a, b]
+
+    def sel(name, flag="verts"):
+        opts = {flag: True}
+        got = invoke("mesh.selected", {"objects": name}, opts)
+        return got["indices"]
+
+    # 1. 逐物体编号：A 选 1 个点，B 选 3 个 —— 数目不同最能暴露串味
+    got = invoke("mesh.selectIndices", {"objects": batch, "indices": [[0], [1, 2, 3]]},
+                 {"verts": True})
+    check("按编号选 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("按编号选 逐物体编号各自生效", sel(a) == [0] and sel(b) == [1, 2, 3],
+          f"A={sel(a)} B={sel(b)}")
+
+    # 2. 一套编号广播给整批
+    invoke("mesh.selectIndices", {"objects": batch, "indices": [2]}, {"verts": True})
+    check("按编号选 广播给整批", sel(a) == [2] and sel(b) == [2])
+
+    # 3. 朝向：一个方向、两个物体
+    invoke("mesh.selectFacing", {"objects": batch, "direction": [0, 0, 1]}, {})
+    check("选朝向面 一批 → 各自选中同一个朝向", sel(a, "faces") == [0] and sel(b, "faces") == [0])
+
+    # 4. 框选：局部坐标逐物体解释，所以同一只盒子在两块板上选中的点数不同
+    invoke("mesh.selectBoxVerts", {"objects": batch,
+                                   "min": [0, 0, 0], "max": [1, 1, 0]}, {})
+    check("框选点 同一只盒子按各自坐标系生效",
+          sel(a) == [0, 1, 2, 3] and len(sel(b)) == 1, f"A={sel(a)} B={sel(b)}")
+
+    # 5. 面积：A 面积 1、B 面积 4 —— 同一组阈值必须各算各的
+    invoke("mesh.selectByArea", {"objects": batch},
+           {"min": 0.5, "max": 2.0})
+    check("按面积选面 各算各的", sel(a, "faces") == [0] and sel(b, "faces") == [])
+
+    # 6. 相连：A 的种子是全部 4 个点对应的面，B 没有选区 → 退回全选
+    invoke("mesh.selectIndices", {"objects": a, "indices": [0]}, {"faces": True})
+    invoke("mesh.selectLinked", {"objects": batch}, {})
+    check("选相连 一批 → 各自扩各自的岛",
+          sel(a, "faces") == [0] and sel(b, "faces") == [0])
+
+    # 7. 设置法线：逐物体写自定义法线，形状跟着输入走
+    got = invoke("mesh.setNormal",
+                 {"objects": batch, "index": None, "normal": [0, 0, 1]}, {})
+    check("设置法线 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("设置法线.清除 也能批量",
+          isinstance(invoke("mesh.setNormal",
+                            {"objects": batch, "index": None, "normal": [0, 0, 1]},
+                            {"clear": True}), list))
+
+    # 8. 环状 / 并排：Blender 原生算子，一批只能逐个进编辑模式
+    for op_id in ("mesh.selectRing", "mesh.selectLoop"):
+        grid_a = "SG_A" if op_id.endswith("Ring") else "SL_A"
+        grid_b = "SG_B" if op_id.endswith("Ring") else "SL_B"
+        invoke("mesh.grid", {"size": 2, "segments": 4, "location": [0, 0, 0]},
+               {"name": grid_a})
+        invoke("mesh.grid", {"size": 2, "segments": 4, "location": [8, 0, 0]},
+               {"name": grid_b})
+        got = invoke(op_id, {"objects": [grid_a, grid_b], "indices": [0]}, {"edges": True})
+        check(f"{op_id} 一批 → 一批字典",
+              isinstance(got, list) and len(got) == 2 and all(g["kind"] == "edges" for g in got),
+              str(got)[:120])
+
+    # 9. 写词遇空表要报错（读词才是空进空出）
+    try:
+        invoke("mesh.selectIndices", {"objects": [], "indices": [0]}, {"verts": True})
+    except Exception as exc:  # noqa: BLE001
+        check("按编号选 空表 → 报错", getattr(exc, "code", "") == "no_object", str(exc))
+    else:
+        check("按编号选 空表 → 报错", False, "居然返回了结果")
+
+
+def _check_write_batch() -> None:
+    """十八个改词：一批进、一批出，每一件改的是自己的东西。
+
+    断言的重点不是「跑通了」，而是三件容易出现的事：
+
+    * **R9**：批量的写操作不能拿第一个物体算出的结果套给整批 ——
+      所以每处都让两件物体**起点不同、期望也不同**；
+    * **R8**：预检失败时**一个都不许动** —— 半路报错留在场景里的改动，
+      比一句报错难查得多；
+    * **R2/R3**：逐物体参数给一套就广播，给一套列表就逐个。
+    """
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    def quad(name, size, at):
+        invoke("mesh.fromData",
+               {"verts": [[0, 0, 0], [size, 0, 0], [size, size, 0], [0, size, 0]],
+                "faces": [[0, 1, 2, 3]], "location": at}, {"name": name})
+        return name
+
+    def counts(name):
+        ob = bpy.data.objects[name]
+        return (len(ob.data.vertices), len(ob.data.edges), len(ob.data.polygons))
+
+    # 1. 细分：逐物体刀数，A 切 1 刀、B 切 2 刀 —— 同一个词、不同的结果
+    a, b = quad("WB_SUB_A", 1.0, (0, 0, 0)), quad("WB_SUB_B", 1.0, (6, 0, 0))
+    got = invoke("mesh.subdivide", {"objects": [a, b], "cuts": [1, 2]}, {"all": True})
+    check("细分 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("细分 逐物体刀数各算各的",
+          counts(a)[2] == 4 and counts(b)[2] == 16, f"A={counts(a)} B={counts(b)}")
+
+    # 2. 合并顶点：A 有重复点、B 没有 —— 只该动 A
+    dup = "WB_MERGE_A"
+    invoke("mesh.fromData",
+           {"verts": [[0, 0, 0], [1, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "faces": [[0, 1, 3], [2, 3, 0]], "location": [0, 6, 0]}, {"name": dup})
+    clean = quad("WB_MERGE_B", 1.0, (6, 6, 0))
+    got = invoke("mesh.merge", {"objects": [dup, clean]}, {"distance": 0.01})
+    check("合并顶点 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("合并顶点 只吃掉重复的那个",
+          got[0]["removed"] == 1 and got[1]["removed"] == 0, str(got)[:120])
+
+    # 3. 重算法线：同一只立方体，一个法线朝外、一个整只反着 ——
+    #    按**自己的**几何中心判，翻转数必须一个 0、一个 6（R9）
+    cube_verts = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+                  [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]]
+    cube_faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4],
+                  [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
+    invoke("mesh.fromData", {"verts": cube_verts, "faces": cube_faces,
+                             "location": [12, 0, 0]}, {"name": "WB_NORM_A"})
+    invoke("mesh.fromData",
+           {"verts": cube_verts, "faces": [list(reversed(f)) for f in cube_faces],
+            "location": [18, 0, 0]}, {"name": "WB_NORM_B"})
+    got = invoke("mesh.recalcNormals", {"objects": ["WB_NORM_A", "WB_NORM_B"]}, {})
+    check("重算法线 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("重算法线 各按自己的几何中心判内外",
+          [g["flipped"] for g in got] == [0, 6],
+          f"翻转数={[g['flipped'] for g in got]}")
+
+    # 4. 添加点/边/面：逐物体参数；索引各自解释
+    a, b = quad("WB_ADD_A", 1.0, (24, 0, 0)), quad("WB_ADD_B", 1.0, (30, 0, 0))
+    got = invoke("mesh.addVertex",
+                 {"objects": [a, b], "position": [[0.5, 0.5, 1], [2, 2, 2]]}, {})
+    check("添加顶点 一批 → 一批索引", isinstance(got, list) and got[0]["index"] == 4
+          and got[1]["index"] == 4, str(got)[:120])
+    invoke("mesh.addEdge", {"objects": [a, b], "indices": [[0, 4], [1, 4]]}, {})
+    check("添加边 各连各的", bpy.data.objects[a].data.edges[-1].vertices[:] == (0, 4)
+          and bpy.data.objects[b].data.edges[-1].vertices[:] == (1, 4))
+    invoke("mesh.addFace", {"objects": [a, b], "indices": [[0, 1, 4], [1, 2, 4]]}, {})
+    check("添加面 各造各的", len(bpy.data.objects[a].data.polygons) == 2
+          and len(bpy.data.objects[b].data.polygons) == 2)
+
+    # 5. R8：两个物体里有一个的索引形状不对 —— 一个都不许动
+    c = quad("WB_R8_C", 1.0, (36, 0, 0))
+    d = quad("WB_R8_D", 1.0, (42, 0, 0))
+    before = counts(c), counts(d)
+    try:
+        invoke("mesh.addEdge", {"objects": [c, d], "indices": [[0, 1], [0]]}, {})
+    except Exception as exc:  # noqa: BLE001
+        moved = (counts(c), counts(d)) != before
+        check("添加边 第二件形状不对 → 报错", getattr(exc, "code", "") == "bad_type", str(exc))
+        check("添加边 预检失败时第一件没被改", not moved, f"{before} → {(counts(c), counts(d))}")
+    else:
+        check("添加边 第二件形状不对 → 报错", False, "居然过了")
+
+    # 6. 环切：种子边取各自的选区（R9），刀数也能逐个给
+    ga, gb = "WB_LOOP_A", "WB_LOOP_B"
+    for name, at in ((ga, (48, 0, 0)), (gb, (54, 0, 0))):
+        invoke("mesh.grid", {"size": 2, "segments": 4, "location": list(at)},
+               {"name": name})
+    invoke("mesh.selectIndices", {"objects": [ga, gb], "indices": [[0], [5]]},
+           {"edges": True})
+    got = invoke("mesh.loopCut", {"objects": [ga, gb]}, {"cuts": [1, 2]})
+    check("环切 一批 → 一批字典", isinstance(got, list) and len(got) == 2, str(got)[:160])
+    check("环切 刀数逐物体生效",
+          got[0]["cuts"] == 1 and got[1]["cuts"] == 2
+          and got[1]["addedVerts"] > got[0]["addedVerts"], str(got)[:160])
+
+    # 7. 环切 R8：第二件没有种子边 → 两件都不许被切
+    for name in ("WB_LOOP_C", "WB_LOOP_D"):
+        invoke("mesh.grid", {"size": 2, "segments": 4,
+                             "location": [60 if name.endswith("C") else 66, 0, 0]},
+               {"name": name})
+    invoke("mesh.selectIndices", {"objects": "WB_LOOP_C", "indices": [0]}, {"edges": True})
+    before = counts("WB_LOOP_C"), counts("WB_LOOP_D")
+    try:
+        invoke("mesh.loopCut", {"objects": ["WB_LOOP_C", "WB_LOOP_D"]}, {})
+    except Exception as exc:  # noqa: BLE001
+        check("环切 缺种子边 → 报错", getattr(exc, "code", "") == "no_selection", str(exc))
+        check("环切 预检失败时前一件也没被切",
+              (counts("WB_LOOP_C"), counts("WB_LOOP_D")) == before)
+    else:
+        check("环切 缺种子边 → 报错", False, "居然过了")
+
+    # 8. 修改器：加/移/设/删/应用，一批物体各改各的
+    rod = "WB_MOD"
+    invoke("mesh.cube", {"size": 1, "location": [72, 0, 0]}, {"name": rod})
+    invoke("modifier.add", {"objects": rod, "type": "BEVEL", "settings": {}},
+           {"name": "Bevel"})
+    invoke("modifier.add", {"objects": rod, "type": "SOLIDIFY", "settings": {}},
+           {"name": "Solidify"})
+    got = invoke("modifier.set", {"objects": rod, "name": "Bevel",
+                                  "settings": {"width": 0.03}}, {})
+    check("设置修改器 单个仍然还一个字典", isinstance(got, dict), str(got)[:80])
+    got = invoke("modifier.move", {"objects": rod, "name": "Solidify", "index": 0}, {})
+    check("移动修改器 改的是栈序",
+          [m.name for m in bpy.data.objects[rod].modifiers][0] == "Solidify")
+    got = invoke("modifier.apply", {"objects": rod}, {"name": "Bevel"})
+    check("应用修改器 只塌陷指定项", got["applied"] == ["Bevel"], str(got)[:80])
+    got = invoke("modifier.remove", {"objects": rod, "name": "Solidify"}, {})
+    check("删除修改器 之后栈里没了", len(bpy.data.objects[rod].modifiers) == 0)
+
+    # 9. 修改器 R8：同名修改器缺一个 → 一个都不动
+    pair = ["WB_MOD_A", "WB_MOD_B"]
+    for i, name in enumerate(pair):
+        invoke("mesh.cube", {"size": 1, "location": [78 + 6 * i, 0, 0]}, {"name": name})
+    invoke("modifier.add", {"objects": pair[0], "type": "BEVEL", "settings": {}},
+           {"name": "Bevel"})
+    try:
+        invoke("modifier.remove", {"objects": pair, "name": "Bevel"}, {})
+    except Exception as exc:  # noqa: BLE001
+        check("删除修改器 缺一个 → 报错", getattr(exc, "code", "") == "no_modifier", str(exc))
+        check("删除修改器 预检失败时第一件还留着它",
+              len(bpy.data.objects[pair[0]].modifiers) == 1)
+    else:
+        check("删除修改器 缺一个 → 报错", False, "居然过了")
+
+    # 10. 材质：一个材质、一批物体
+    invoke("material.create", {"name": "WB_钢", "color": "#8899AA"}, {})
+    got = invoke("material.assign", {"objects": [a, b], "material": "WB_钢"}, {})
+    check("指定材质 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("指定材质 两块都挂上了",
+          all(bpy.data.objects[n].data.materials
+              and bpy.data.objects[n].data.materials[0].name == "WB_钢" for n in (a, b)))
+
+    # 11. 关键帧：帧号与坐标都能逐个给，各打各的
+    k = ["WB_KEY_A", "WB_KEY_B"]
+    for i, name in enumerate(k):
+        invoke("mesh.cube", {"size": 1, "location": [96 + 6 * i, 0, 0]}, {"name": name})
+    got = invoke("anim.keyLocation",
+                 {"objects": k, "frame": [1, 10], "location": [[0, 0, 1], [0, 0, 2]]}, {})
+    check("关键帧位置 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("关键帧位置 帧号各是各的",
+          [g["frame"] for g in got] == [1, 10]
+          and tuple(bpy.data.objects[k[1]].location)[2] == 2.0, str(got)[:120])
+    got = invoke("anim.keyScale", {"objects": k, "frame": 20, "scale": [2, 2, 2]}, {})
+    check("关键帧缩放 广播同一帧同一值", [g["frame"] for g in got] == [20, 20])
+    got = invoke("anim.interpolation", {"objects": k, "type": "LINEAR"}, {})
+    check("插值方式 一批 → 曲线数一致",
+          got[0]["changed"] == got[1]["changed"] and got[0]["interpolation"] == "LINEAR")
+    got = invoke("anim.clear", {"objects": k}, {})
+    check("清除动画 各自清空、互不影响",
+          [g["cleared"] for g in got] == [6, 6]
+          and not bpy.data.objects[k[0]].animation_data,
+          f"清掉了 {[g['cleared'] for g in got]} 条")
+
+    # 13. 逐项参数（D 类）：姿态与创建词也能一人给一套
+    t1, t2 = "WB_POSE_A", "WB_POSE_B"
+    for name, at in ((t1, (108, 0, 0)), (t2, (114, 0, 0))):
+        invoke("mesh.cube", {"size": 1, "location": list(at)}, {"name": name})
+    invoke("mesh.rotate", {"objects": [t1, t2], "rotation": [[0, 0, 90], [0, 0, 45]]}, {})
+    spin = [round(bpy.data.objects[n].rotation_euler[2] * 57.2958) % 360
+            for n in (t1, t2)]
+    check("旋转 逐物体角度各是各的", spin == [90, 45], f"Z 角={spin}")
+    invoke("mesh.scale", {"objects": [t1, t2], "factor": [[2, 2, 2], [3, 3, 3]]}, {})
+    check("缩放 逐物体倍数各是各的",
+          tuple(round(c, 2) for c in bpy.data.objects[t2].scale) == (3, 3, 3))
+    invoke("modifier.array", {"objects": [t1, t2], "count": [2, 4],
+                              "offset": [[1, 0, 0], [2, 0, 0]]}, {})
+    arrays = [bpy.data.objects[n].modifiers[0] for n in (t1, t2)]
+    check("阵列 逐物体个数与间距各是各的",
+          [m.count for m in arrays] == [2, 4]
+          and [list(m.constant_offset_displace)[0] for m in arrays] == [1.0, 2.0],
+          str([m.count for m in arrays]))
+    invoke("modifier.mirror", {"objects": [t1, t2],
+                               "position": [[0, 0, 0], [0, 5, 0]]}, {"x": True})
+    planes = [tuple(round(c, 2) for c in bpy.data.objects[n].modifiers[-1]
+                    .mirror_object.location) for n in (t1, t2)]
+    check("镜像 逐物体平面各是各的（各用各的 Empty）",
+          planes == [(0, 0, 0), (0, 5, 0)] and planes[0] != planes[1], str(planes))
+    invoke("object.origin", {"objects": [t1, t2],
+                             "position": [[0, 0, 1], [0, 0, 2]]}, {})
+    check("物体中点 逐物体落点各是各的",
+          [round(bpy.data.objects[n].location[2], 2) for n in (t1, t2)] == [1, 2])
+    dup = invoke("object.duplicate", {"objects": [t1, t2],
+                                      "location": [[10, 0, 0], [20, 0, 0]]},
+                 {"name": "WB_DUP_###"})
+    check("复制物体 一批 → 一批副本", isinstance(dup, list) and len(dup) == 2
+          and [d["name"] for d in dup] == ["WB_DUP_001", "WB_DUP_002"], str(dup)[:120])
+    check("复制物体 每件落在自己那个位置",
+          [tuple(round(c, 1) for c in bpy.data.objects[d["name"]].location[:1])
+           for d in dup] == [(10.0,), (20.0,)])
+
+    # 12. 写词空表要报错，读词才空进空出
+    for op_id, params in (("mesh.subdivide", {"objects": [], "cuts": 1}),
+                          ("modifier.apply", {"objects": []}),
+                          ("anim.clear", {"objects": []}),
+                          ("material.assign", {"objects": [], "material": "WB_钢"})):
+        try:
+            invoke(op_id, params, {})
+        except Exception as exc:  # noqa: BLE001
+            check(f"{op_id} 空表 → 报错", getattr(exc, "code", "") == "no_object", str(exc))
+        else:
+            check(f"{op_id} 空表 → 报错", False, "居然返回了结果")
+
+
+def _check_build_batch() -> None:
+    """F 类（创建）与 C 类（聚合）的批量形状。
+
+    创建词收一批坐标 = 建一排（R1：一个位置还是一个字典）；
+    聚合词的输出**不是**输入的镜像，所以形状要单独断言 ——
+    分离一批物体，结果是一张平铺的表，每行带「来源」。
+    """
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    # 1. 一批位置 → 一排物体，名字走 ### 模板
+    got = invoke("mesh.cube", {"size": 0.4,
+                               "location": [[0, 0, 0], [0, 0, 1], [0, 0, 2]]},
+                 {"name": "WB_PILLAR_###"})
+    check("创建立方体 一批位置 → 一排字典", isinstance(got, list) and len(got) == 3,
+          str(got)[:100])
+    names = [g["name"] for g in got]
+    check("创建立方体 ### 模板依次编号",
+          names == ["WB_PILLAR_001", "WB_PILLAR_002", "WB_PILLAR_003"], str(names))
+    check("创建立方体 各自落在自己的位置上",
+          [round(bpy.data.objects[n].location[2], 1) for n in names] == [0, 1, 2])
+
+    # 2. R1：只给一个位置，还是一个字典（不能变成只有一个元素的表）
+    single = invoke("mesh.sphere", {"radius": 0.5, "location": [4, 0, 0]},
+                    {"name": "WB_ONE_BALL"})
+    check("创建球 单个位置 → 还是字典", isinstance(single, dict)
+          and single["name"] == "WB_ONE_BALL")
+
+    # 3. 其它创建词同样收一批（栅格 / 灯光）
+    grids = invoke("mesh.grid", {"size": 1, "segments": 2,
+                                 "location": [[0, 0, 5], [2, 0, 5]]},
+                   {"name": "WB_TILE_##"})
+    check("创建栅格 一批位置 → 一排", isinstance(grids, list) and len(grids) == 2)
+    lights = invoke("render.light", {"type": "POINT",
+                                     "location": [[0, 0, 3], [2, 0, 3]],
+                                     "energy": 200},
+                    {"name": "WB_LAMP_###"})
+    check("添加灯光 一批位置 → 一排灯", isinstance(lights, list) and len(lights) == 2
+          and [l["name"] for l in lights] == ["WB_LAMP_001", "WB_LAMP_002"],
+          str(lights)[:120])
+
+    # 4. C 类：分离元素收一批，输出平铺 + 来源
+    for tag, at in (("WB_ISL_A", 0), ("WB_ISL_B", 10)):
+        invoke("mesh.fromData",
+               {"verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                          [3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+                "faces": [[0, 1, 2, 3], [4, 5, 6, 7]], "location": [at, 0, 0]},
+               {"name": tag})
+    parts = invoke("mesh.separate", {"objects": ["WB_ISL_A", "WB_ISL_B"]},
+                   {"name": "WB_PIECE_###"})
+    check("分离元素 一批 → 平铺的一张表", isinstance(parts, list) and len(parts) == 4,
+          f"{len(parts) if isinstance(parts, list) else parts}")
+    check("分离元素 每行都带来源",
+          {p.get("source") for p in parts} == {"WB_ISL_A", "WB_ISL_B"},
+          str([p.get("source") for p in parts]))
+    check("分离元素 拆出来的名字互不重复",
+          len({p["name"] for p in parts}) == len(parts),
+          str([p["name"] for p in parts]))
+
+    # 5. 单个物体分离：行为与以前一致（列表、原物体在最前）
+    invoke("mesh.fromData",
+           {"verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                      [3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+            "faces": [[0, 1, 2, 3], [4, 5, 6, 7]], "location": [20, 0, 0]},
+           {"name": "WB_ISL_C"})
+    single_parts = invoke("mesh.separate", {"objects": "WB_ISL_C"}, {})
+    check("分离元素 单个仍然还一张表", isinstance(single_parts, list)
+          and len(single_parts) == 2 and "source" not in single_parts[0])
 
 
 # --------------------------------------------------------------- 用例表
@@ -896,6 +1281,9 @@ CASES: list[tuple] = [
      lambda r: has("LoftOpen") and faces("LoftOpen") == 3),
     (None, _check_mesh_loft_rejects_invalid_inputs, None, None),
     (None, _check_read_batch, None, None),
+    (None, _check_select_batch, None, None),
+    (None, _check_write_batch, None, None),
+    (None, _check_build_batch, None, None),
     # ---------------------------------------------------------- 网格读取
     ("mesh.data", {"objects": "Quad"}, {},
      lambda r: len(r.get("verts", [])) == 4),
@@ -907,14 +1295,14 @@ CASES: list[tuple] = [
      lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
     ("mesh.shade", {"objects": "Ball"}, {"flat": True},
      lambda r: not any(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
-    ("mesh.selectIndices", {"object": "Ball", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Ball", "indices": [0]},
      {"faces": True}, None),
     ("mesh.shade", {"objects": "Ball"}, {"face": True},
      lambda r: bpy.data.objects["Ball"].data.polygons[0].use_smooth
      and not any(p.use_smooth for p in list(bpy.data.objects["Ball"].data.polygons)[1:])),
     ("mesh.shade", {"objects": "Ball"}, {"smooth": True},
      lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
-    ("mesh.recalcNormals", {"object": "Quad"}, {"inside": False}, None),
+    ("mesh.recalcNormals", {"objects": "Quad"}, {"inside": False}, None),
     # ---------------------------------------------------------- 选择
     ("mesh.selectAll", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("count") == 16),
@@ -922,7 +1310,7 @@ CASES: list[tuple] = [
      lambda r: r.get("count") == 0),
     ("mesh.selectInvert", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("count") == 16),
-    ("mesh.selectIndices", {"object": "Pad", "indices": [0, 1, 2]},
+    ("mesh.selectIndices", {"objects": "Pad", "indices": [0, 1, 2]},
      {"faces": True}, lambda r: r.get("count") == 3),
     ("object.selected", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("indices") == [0, 1, 2]),
@@ -938,11 +1326,11 @@ CASES: list[tuple] = [
      lambda r: r.get("kind") == "faces" and r.get("extruded") == 2
      and r.get("addedFaces", 0) > 0 and len(r.get("indices", [])) == 2),
     (None, _cleanup_live_face_selection, None, None),
-    ("mesh.selectFacing", {"object": "Box", "direction": [0, 0, 1]},
+    ("mesh.selectFacing", {"objects": "Box", "direction": [0, 0, 1]},
      {"tolerance": 30}, lambda r: r.get("count") == 1),
-    ("mesh.selectBoxVerts", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
+    ("mesh.selectBoxVerts", {"objects": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
-    ("mesh.selectBoxFaces", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
+    ("mesh.selectBoxFaces", {"objects": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
     ("mesh.selected", {"objects": "Pad"}, {},
      lambda r: isinstance(r.get("indices", r.get("selected")), list)),
@@ -958,72 +1346,72 @@ CASES: list[tuple] = [
     # The same two horizontal edge seeds must diverge: ring = parallel rows;
     # loop = continue along the seed edge flow.
     (None, _prepare_ring_select_probe, None, None),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 5, 6, 10, 11, 15, 16, 20, 21]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 10, 11]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6, 10, 11]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 16
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 21]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [3, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [3, 6]},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [1, 3, 4, 6, 15, 17, 24, 26, 33, 35]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [4, 5, 6, 7]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 9]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6, 9]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 7
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [1, 4, 5, 6, 7, 9, 13]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 6},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 6},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [4, 6, 17, 26, 35]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 5},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 5},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [1, 5, 9, 13]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [5, 6, 7, 8, 9]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [3, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [3, 6]},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [3, 6, 9, 12]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [4, 5, 6, 7]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 6},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [1, 6, 11, 16, 21]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 6},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [3, 6, 9, 12]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 5},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 5},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
@@ -1035,15 +1423,15 @@ CASES: list[tuple] = [
      lambda r: faces("Box") > 6),
     ("mesh.inset", {"objects": "Box", "thickness": 0.1}, {"keepSelection": True},
      lambda r: faces("Box") > 9),
-    ("mesh.subdivide", {"object": "Box", "cuts": 1}, {"all": True},
+    ("mesh.subdivide", {"objects": "Box", "cuts": 1}, {"all": True},
      lambda r: faces("Box") > 20),
-    ("mesh.selectIndices", {"object": "ExtrudeVertProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ExtrudeVertProbe", "indices": [0]},
      {"verts": True}, None),
     ("mesh.extrude", {"objects": "ExtrudeVertProbe", "offset": 0.5},
      {"verts": True},
      lambda r: len(bpy.data.objects["ExtrudeVertProbe"].data.vertices) > 8
      and len(bpy.data.objects["ExtrudeVertProbe"].data.edges) > 12),
-    ("mesh.selectIndices", {"object": "ExtrudeEdgeProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ExtrudeEdgeProbe", "indices": [0]},
      {"edges": True}, None),
     ("mesh.extrude", {"objects": "ExtrudeEdgeProbe", "offset": 0.5},
      {"edges": True},
@@ -1071,23 +1459,23 @@ CASES: list[tuple] = [
      lambda r: any(any(abs(v.co[i] - BASE["transform_probe_before_rotate"][j][i]) > 1e-4
                        for i in range(3))
                    for j, v in enumerate(bpy.data.objects["TransformProbe"].data.vertices))),
-    ("mesh.addVertex", {"object": "Quad", "position": [0.5, 0.5, 1]}, {},
+    ("mesh.addVertex", {"objects": "Quad", "position": [0.5, 0.5, 1]}, {},
      lambda r: len(bpy.data.objects["Quad"].data.vertices) == 5),
-    ("mesh.addEdge", {"object": "Quad", "indices": [0, 4]}, {}, None),
-    ("mesh.addFace", {"object": "Quad", "indices": [0, 1, 4]}, {},
+    ("mesh.addEdge", {"objects": "Quad", "indices": [0, 4]}, {}, None),
+    ("mesh.addFace", {"objects": "Quad", "indices": [0, 1, 4]}, {},
      lambda r: faces("Quad") == 2),
-    ("mesh.selectIndices", {"object": "Quad", "indices": [4]}, {"verts": True}, None),
+    ("mesh.selectIndices", {"objects": "Quad", "indices": [4]}, {"verts": True}, None),
     ("mesh.move", {"objects": "Quad", "position": [0.5, 0.5, 1.2]},
      {"verts": True, "absolute": True, "local": True},
      lambda r: abs(bpy.data.objects["Quad"].data.vertices[4].co[2] - 1.2) < 1e-5),
-    ("mesh.merge", {"object": "Quad"}, {"distance": 0.001}, None),
-    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"faces": True}, None),
+    ("mesh.merge", {"objects": "Quad"}, {"distance": 0.001}, None),
+    ("mesh.selectIndices", {"objects": "Ring", "indices": [0, 1]}, {"faces": True}, None),
     ("mesh.delete", {"objects": "Ring"}, {"faces": True},
      lambda r: faces("Ring") < 128),
-    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"edges": True}, None),
+    ("mesh.selectIndices", {"objects": "Ring", "indices": [0, 1]}, {"edges": True}, None),
     ("mesh.delete", {"objects": "Ring"}, {"edges": True},
      lambda r: len(bpy.data.objects["Ring"].data.edges) < 256),
-    ("mesh.selectIndices", {"object": "DeleteProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "DeleteProbe", "indices": [0]},
      {"verts": True}, None),
     ("mesh.delete", {"objects": "DeleteProbe"}, {"verts": True},
      lambda r: r.get("deleted") == 1
@@ -1117,7 +1505,7 @@ CASES: list[tuple] = [
      lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
     ("mesh.scale", {"objects": "Spike", "factor": [1, 1, 1.2]}, {},
      lambda r: abs(bpy.data.objects["Spike"].scale[2] - 1.2) < 1e-5),
-    ("object.duplicate", {"object": "Spike", "location": [1, 3, 0]},
+    ("object.duplicate", {"objects": "Spike", "location": [1, 3, 0]},
      {"name": "Spike-copy", "linked": False}, lambda r: has("Spike-copy")),
     ("object.parent", {"child": "Spike-copy", "parent": "Box"}, {"keepTransform": True},
      lambda r: bpy.data.objects["Spike-copy"].parent is bpy.data.objects["Box"]),
@@ -1153,17 +1541,17 @@ CASES: list[tuple] = [
     ("modifier.add", {"objects": "Rod", "type": "TRIANGULATE", "settings": {}},
      {"name": "三角化"}, lambda r: "三角化" in mods("Rod")),
     ("modifier.list", {"objects": "Rod"}, {}, lambda r: len(r) == 6),
-    ("modifier.set", {"object": "Rod", "name": "Solidify",
+    ("modifier.set", {"objects": "Rod", "name": "Solidify",
                       "settings": {"thickness": 0.09}}, {},
      lambda r: abs(bpy.data.objects["Rod"].modifiers["Solidify"].thickness - 0.09) < 1e-6),
-    ("modifier.move", {"object": "Rod", "name": "Bevel", "index": 0}, {},
+    ("modifier.move", {"objects": "Rod", "name": "Bevel", "index": 0}, {},
      lambda r: mods("Rod")[0] == "Bevel"),
-    ("modifier.remove", {"object": "Rod", "name": "Array"}, {},
+    ("modifier.remove", {"objects": "Rod", "name": "Array"}, {},
      lambda r: "Array" not in mods("Rod")),
-    ("modifier.apply", {"object": "Rod"}, _modifier_apply_first_opts,
+    ("modifier.apply", {"objects": "Rod"}, _modifier_apply_first_opts,
      lambda r: r["applied"] == [BASE["modifier_apply_first"]]
      and BASE["modifier_apply_first"] not in mods("Rod") and len(mods("Rod")) == 4),
-    ("modifier.apply", {"object": "Rod"}, {},
+    ("modifier.apply", {"objects": "Rod"}, {},
      lambda r: len(r["applied"]) == 4 and not mods("Rod")),
     # ------------------------------------------------- 批量查找 / 可见性
     ("object.find", {"pattern": "R*"}, {"type": "MESH"},
@@ -1176,7 +1564,7 @@ CASES: list[tuple] = [
     ("object.show", {"objects": "Ring"}, {"render": True, "select": True},
      lambda r: bpy.data.objects["Ring"].hide_render is False),
     # ------------------------------------------------- 网格选择（新增两种）
-    ("mesh.selectByArea", {"object": "Pad"}, {"min": 0.0, "max": 99.0},
+    ("mesh.selectByArea", {"objects": "Pad"}, {"min": 0.0, "max": 99.0},
      lambda r: isinstance(r, dict)),
     ("mesh.toLevel", {"objects": "Pad"},
      {"targetEdges": True},
@@ -1192,7 +1580,7 @@ CASES: list[tuple] = [
      lambda r: r["kind"] == "faces"),
     ("mesh.toLevel", {"objects": "Pad"}, {"targetObject": True},
      lambda r: r["kind"] == "object" and r["name"] == "Pad"),
-    ("mesh.selectLinked", {"object": "Pad"}, {},
+    ("mesh.selectLinked", {"objects": "Pad"}, {},
      lambda r: isinstance(r, dict)),
     # ------------------------------------------------- 约束
     ("constraint.add", {"objects": "Spike", "type": "TRACK_TO"},
@@ -1261,7 +1649,7 @@ CASES: list[tuple] = [
     ("material.paint", {"objects": [], "color": "#00FF00"},
      {"name": "空数组不应建材质"},
      lambda r: r == [] and bpy.data.materials.get("空数组不应建材质") is None),
-    ("material.assign", {"object": "Box", "material": "钢"}, {"faces": [0, 1]},
+    ("material.assign", {"objects": "Box", "material": "钢"}, {"faces": [0, 1]},
      lambda r: len(bpy.data.objects["Box"].data.materials) >= 1),
     ("material.list", {}, {}, lambda r: len(r) >= 2),
     ("material.remove", {"name": "红漆"}, {},
@@ -1291,22 +1679,22 @@ CASES: list[tuple] = [
              for item in r)
      and key_value("Ball", "hide_viewport", 15) == 0.0
      and key_value("Spike", "hide_viewport", 15) == 0.0),
-    ("anim.keyLocation", {"object": "Ball", "frame": 1, "location": [3, 0, 1]}, {}, None),
-    ("anim.keyLocation", {"object": "Ball", "frame": 24, "location": [3, 0, 3]}, {},
+    ("anim.keyLocation", {"objects": "Ball", "frame": 1, "location": [3, 0, 1]}, {}, None),
+    ("anim.keyLocation", {"objects": "Ball", "frame": 24, "location": [3, 0, 3]}, {},
      lambda r: len([fc for fc in _bl.action_fcurves(bpy.data.objects["Ball"])
                     if fc.data_path == "location"]) == 3),
-    ("anim.keyRotation", {"object": "Ball", "frame": 12, "rotation": [0, 0, 180]}, {}, None),
-    ("anim.keyScale", {"object": "Ball", "frame": 12, "scale": [1, 1, 2]}, {}, None),
-    ("anim.key", {"object": "Ball", "frame": 6, "path": "hide_viewport", "value": False},
+    ("anim.keyRotation", {"objects": "Ball", "frame": 12, "rotation": [0, 0, 180]}, {}, None),
+    ("anim.keyScale", {"objects": "Ball", "frame": 12, "scale": [1, 1, 2]}, {}, None),
+    ("anim.key", {"objects": "Ball", "frame": 6, "path": "hide_viewport", "value": False},
      {}, None),
     ("anim.keys", {"objects": "Ball"}, {}, lambda r: len(r) >= 9),
-    ("anim.interpolation", {"object": "Ball", "type": "LINEAR"}, {"path": "location"},
+    ("anim.interpolation", {"objects": "Ball", "type": "LINEAR"}, {"path": "location"},
      lambda r: r.get("changed", 0) > 0),
     ("anim.marker", {"name": "交付", "frame": 12}, {},
      lambda r: len(bpy.context.scene.timeline_markers) == 1),
-    ("anim.clear", {"object": "Ball"}, {"path": "scale"},
+    ("anim.clear", {"objects": "Ball"}, {"path": "scale"},
      lambda r: r.get("cleared") == 3),
-    ("anim.clear", {"object": "Ball"}, {},
+    ("anim.clear", {"objects": "Ball"}, {},
      lambda r: bpy.data.objects["Ball"].animation_data is None),
     # ---------------------------------------------------------- 渲染
     ("render.engine", {"engine": "eevee", "samples": 4}, {},
@@ -1389,7 +1777,7 @@ CASES: list[tuple] = [
     # 真环切：选圆柱侧壁的一条轴向种子边，BMesh 沿八张四边面插入两圈。
     ("mesh.selectIndices", _loop_seed_params, {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 1),
-    ("mesh.loopCut", {"object": "Loop"}, {"cuts": 2},
+    ("mesh.loopCut", {"objects": "Loop"}, {"cuts": 2},
      lambda r: r.get("ringEdges") == 8 and r.get("cuts") == 2
      and r.get("addedVerts") == 16 and r.get("addedFaces") == 16
      and faces("Loop") == 26),
@@ -1559,7 +1947,7 @@ CASES: list[tuple] = [
              for i in range(3))),
     # 走的是原生 separate(LOOSE)：哪一块留在原物体上由 Blender 决定，所以只验
     # 「两块都在、面数/点数对、父级和世界中心都对」，不锁死顺序。
-    ("mesh.separate", {"object": "Joined"}, {"name": "Part_###"},
+    ("mesh.separate", {"objects": "Joined"}, {"name": "Part_###"},
      lambda r: len(r) == 2 and has("Part_001") and has("Part_002")
      and all(faces(n) == 6 for n in ("Part_001", "Part_002"))
      and all(len(bpy.data.objects[n].data.vertices) == 8
@@ -1569,7 +1957,7 @@ CASES: list[tuple] = [
      and _separation_kept_world_centers()),
     # ----------------------------------------------- 点 / 边 / 面：成批读写
     # 成批移动：一次选中 3 个点并给一个目标坐标，三点都应到达同一位置。
-    ("mesh.selectIndices", {"object": "Grid", "indices": [0, 1, 2]},
+    ("mesh.selectIndices", {"objects": "Grid", "indices": [0, 1, 2]},
      {"verts": True}, None),
     ("mesh.move", {"objects": "Grid", "position": [0, 0, 5]},
      {"verts": True, "absolute": True, "local": True},
@@ -1577,7 +1965,7 @@ CASES: list[tuple] = [
          abs(bpy.data.objects["Grid"].data.vertices[i].co.z - 5.0) < 1e-6
          for i in (0, 1, 2))),
     # 移动仍交出物体字典，可直接接入后续节点；绝对目标复用同一入口。
-    ("mesh.selectIndices", {"object": "Grid", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Grid", "indices": [0]},
      {"verts": True}, None),
     ("mesh.move", {"objects": "Grid", "position": [0, 0, 1]},
      {"verts": True, "absolute": True, "local": True},
@@ -1605,14 +1993,14 @@ CASES: list[tuple] = [
      lambda r: isinstance(r, list)
      and len(r) == len(bpy.data.objects["Probe"].data.edges)),
     # 按中点挪边：边长不能变（是平移，不是拉伸）
-    ("mesh.selectIndices", {"object": "Probe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Probe", "indices": [0]},
      {"edges": True}, None),
     ("mesh.move", {"objects": "Probe", "position": [0, 0, 0.5]},
      {"edges": True, "increment": True, "local": True},
      lambda r: r["name"] == "Probe"
      and abs(_edge_len("Probe", 0) - BASE["edge_len0"]) < 1e-5),
     # 按中心挪面：面积不能变
-    ("mesh.selectIndices", {"object": "ProbeF", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ProbeF", "indices": [0]},
      {"faces": True}, None),
     ("mesh.move", {"objects": "ProbeF", "position": [0, 0, 0.3]},
      {"faces": True, "increment": True, "local": True},
@@ -1628,7 +2016,7 @@ CASES: list[tuple] = [
     # 自定义法线：设完再读回来，方向要对得上
     # 挑一个跟面法线明显不同的方向，否则「设了」和「没设」看起来一样。
     # 旧断言核对的是 op 自己算出来的数组 —— 那是自证，换成读回 Blender 真值。
-    ("mesh.setNormal", {"object": "NormTest", "index": None,
+    ("mesh.setNormal", {"objects": "NormTest", "index": None,
                         "normal": [0, 0.6, 0.8]},
      {}, lambda r: r["name"] == "NormTest" and all(
          abs(v.normal[1] - 0.6) < 1e-3 and abs(v.normal[2] - 0.8) < 1e-3

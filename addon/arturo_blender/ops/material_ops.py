@@ -178,18 +178,27 @@ def material_set(name, color=None, **props):
 
 
 @op("material.assign",
-    args=(A("object", "object", "物体"), A("material", "string", "材质名称")),
-    opts=(O("faces", "block", None, "只给这些面编号上材质"),
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("material", "string", "材质名称")),
+    opts=(O("faces", "block", None, "只给这些面编号上材质；一批物体时可以逐个给"),
           O("selected", "bool", False, "只给当前选中的面上材质")),
-    returns="dict", doc="把已有材质指定给物体",
-    examples=('指定材质 柱子 "红陶"',))
-def material_assign(object, material, faces=None, selected=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
+    returns="any", doc="把已有材质指定给物体",
+    examples=('指定材质 柱子 "红陶"',
+              '指定材质 (找物体 "柱_*") "红陶"'))
+def material_assign(objects, material, faces=None, selected=False):
+    """一个材质、一批物体：材质先查一次（R8），再逐物体上。"""
     mat = _bl.bpy().data.materials.get(material)
     if mat is None:
         raise OpError("no_material", name=material)
-    _assign(ob, mat, faces, selected)
-    return dict(_bl.obj_info(ob), material=mat.name)
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    rows = [_bl.per_object(faces, n, i) for i in range(n)]
+
+    def one(ob, row):
+        _assign(ob, mat, row, selected)
+        return dict(_bl.obj_info(ob), material=mat.name)
+
+    return _bl.shaped(objects, [one(ob, row) for ob, row in zip(obs, rows)])
 
 
 @op("material.list", args=(), opts=(), returns="block", doc="列出文件里的全部材质")

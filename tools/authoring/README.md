@@ -15,8 +15,10 @@ python3 tools/authoring/pt.py addon/arturo_blender/vocab/pt-BR.json     # 16 个
 改完务必过一遍体检和测试：
 
 ```bash
-python3 tools/check_vocab.py
-python3 tests/run_offline.py
+# 词表体检要 import 注册表，所以进真 Blender 跑（参数由 in_blender.py 递过去）
+"$BLENDER_BIN" -b --factory-startup --python-exit-code 3 \
+    --python tests/in_blender.py -- tools/check_vocab.py
+bash tests/gate.sh        # 全套：静态 4 关 + 真机 14 关
 ```
 
 ## 设计哲学：简约实用

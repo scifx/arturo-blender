@@ -11,9 +11,11 @@ on:
         default: "5.3.0"
 
 jobs:
-  # 不需要 Blender 的那部分：秒级反馈
-  quick:
-    name: 离线（替身 bpy + 词表体检）
+  # 不需要 Blender 的那 4 关：秒级反馈。
+  # 这里**不含任何需要 bpy 的关卡** —— 仓库里没有替身 bpy 了，
+  # 那些关卡统一在下面的真机 job 里跑（`tests/gate.sh` 一次跑全）。
+  static:
+    name: 静态 4 关（不需要 Blender）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,18 +24,11 @@ jobs:
           python-version: "3.11"
 
       - name: 语法检查
-        run: |
-          python -m compileall -q addon tests tools
+        run: python -m compileall -q addon tests tools
 
-      - name: 词表体检
-        run: python3 tools/check_vocab.py
-
-      # 解释器随插件分发，这一关什么都不用装
-      - name: 离线端到端（替身 bpy）
-        run: python3 tests/run_offline.py
-
-      - name: 运行时行为（不卡界面 / 停得下来 / 错误不带崩）
-        run: python3 tests/run_embedded.py
+      # 这一步会明确打印「这不是验收」，它只挡明显的静态错误。
+      - name: 静态关卡
+        run: bash tests/gate.sh --static
 
   # 真机关卡。下载 Blender 比较慢，所以带缓存。
   # 只跑 5.3 —— 它是项目唯一的宿主目标；版本矩阵留成这样，将来要加版本
@@ -57,29 +52,14 @@ jobs:
       - name: 准备 Blender 与界面测试依赖
         run: BL_VERSIONS="${{ matrix.version }}" bash tests/provision.sh
 
-      - name: 记下 Blender 路径
+      # 一条命令跑完全部关卡：静态 4 关 + 真机 14 关。
+      # 词表体检、文档例子、批量矩阵这些要 import 注册表的关卡，
+      # 现在也进真 Blender 跑（tests/in_blender.py 负责递参数），
+      # 少一层「离线跑绿了、真机另说」的落差。
+      - name: 全量门禁（静态 4 + 真机 14）
         run: |
-          echo "BLENDER_BIN=$HOME/.cache/bl/blender-${{ matrix.version }}-linux-x64/blender" >> "$GITHUB_ENV"
-
-      - name: 逐操作覆盖（129/129 硬门禁）
-        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_ops.py
-
-      - name: 网格数据保全（UV / 顶点组 / 材质 / 形态键不许丢）
-        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_mesh_data.py
-
-      - name: 运行时行为（真机）
-        run: $BLENDER_BIN -b --factory-startup --python tests/run_embedded.py
-
-      - name: 插件安装/卸载
-        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender_addon.py
-
-      - name: 示例端到端
-        run: $BLENDER_BIN -b --factory-startup --python tests/run_blender.py
-
-      - name: 界面与信息面板（Xvfb）
-        run: |
-          xvfb-run -a -s "-screen 0 1600x1000x24" \
-            $BLENDER_BIN --factory-startup -noaudio --python tests/run_blender_ui.py
+          export BLENDER_BIN="$HOME/.cache/bl/blender-${{ matrix.version }}-linux-x64/blender"
+          bash tests/gate.sh
 
       - name: 失败时上传测试输出
         if: failure()
@@ -89,4 +69,5 @@ jobs:
           path: |
             .testout-*.txt
             .testout-gate.log
+            .testout-gate.json
           if-no-files-found: ignore

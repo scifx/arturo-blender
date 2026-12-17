@@ -23,7 +23,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "addon"))
-sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
 
 from arturo_blender.core import artwords, attrlint  # noqa: E402
 from arturo_blender.core.registry import REGISTRY  # noqa: E402

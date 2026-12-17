@@ -302,7 +302,7 @@
     },
     "mesh.loopCut": {
       "word": "loopCut",
-      "doc": "Insert an edge loop through the selected quad edge ring",
+      "doc": "Insert an edge loop through each object's selected quad edge ring",
       "example": [
         "selectByIndex.edges body [12] | loopCut body"
       ]
@@ -726,7 +726,7 @@
     },
     "mesh.subdivide": {
       "word": "subdivide",
-      "doc": "Cut the selected faces finer",
+      "doc": "Cut the selected faces finer; cuts can be given per object",
       "example": [
         "subdivide panel 1"
       ]
@@ -838,7 +838,7 @@
     },
     "modifier.apply": {
       "word": "applyModifier",
-      "doc": "Bake all modifiers into the mesh by default",
+      "doc": "Bake all modifiers into the mesh by default, one object at a time",
       "example": [
         "applyModifier pillar",
         "applyModifier.name: \"Bevel\" pillar"
@@ -925,7 +925,7 @@
     },
     "anim.clear": {
       "word": "clearAnimation",
-      "doc": "Wipe the animation off an object"
+      "doc": "Wipe the animation off an object (a batch clears each one)"
     },
     "anim.marker": {
       "word": "addMarker",

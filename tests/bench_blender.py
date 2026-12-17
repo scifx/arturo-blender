@@ -115,7 +115,7 @@ def bench_ops() -> None:
         invoke("mesh.grid", {"size": 4, "segments": seg, "location": [0, 0, 0]}, {"name": "G"})
         faces = len(bpy.data.objects["G"].data.polygons)
         timeit(f"细分 {faces} 个面（all）",
-               lambda: invoke("mesh.subdivide", {"object": "G", "cuts": 1}, {"all": True}),
+               lambda: invoke("mesh.subdivide", {"objects": "G", "cuts": 1}, {"all": True}),
                repeat=3)
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -124,7 +124,7 @@ def bench_ops() -> None:
     timeit("读回 4096 面网格（mesh.data）",
            lambda: invoke("mesh.data", {"objects": "G"}, {}), repeat=3)
     timeit("按法线选面 4096 面",
-           lambda: invoke("mesh.selectFacing", {"object": "G", "direction": [0, 0, 1]}, {}),
+           lambda: invoke("mesh.selectFacing", {"objects": "G", "direction": [0, 0, 1]}, {}),
            repeat=3)
 
 

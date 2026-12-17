@@ -317,7 +317,7 @@ def _move_world(ob, offset):
         update()
 
     matrix = getattr(ob, "matrix_world", None)
-    # fakebpy 没有可写的世界矩阵；无父级的离线操作仍可直接改 location。
+    # 拿不到可写的世界矩阵时，无父级的物体仍可直接改 location。
     if matrix is None or not hasattr(matrix, "copy"):
         return _set_loc(ob, offset, True)
 
@@ -401,23 +401,42 @@ def object_scale(objects, factor, relative=False):
     return _bl.fan_out(objects, one)
 
 
-@op("object.duplicate", args=(A("object", "object", "要复制的物体"),
-                              A("location", "vec3", "副本放到哪 [x y z]")),
-    opts=(O("name", "string", None, "副本的名字"),
+@op("object.duplicate",
+    args=(A("objects", "objects", "要复制的物体，一个或一批"),
+          A("location", "any", "副本放到哪 [x y z]；一批物体时可以逐个给")),
+    opts=(O("name", "string", None, "副本的名字（一批时请用 ### 模板）"),
           O("linked", "bool", False, "关联复制（共享网格数据）")),
-    returns="dict", doc="复制一个物体",
-    examples=("复制物体 柱子 [3 3 1]",))
-def object_duplicate(object, location, name=None, linked=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    data = ob.data
-    if data is not None and not linked and hasattr(data, "copy"):
-        data = data.copy()
-    new = _bl.bpy().data.objects.new(name or f"{ob.name}.copy", data)
-    new.location = tuple(location) if location is not None else tuple(ob.location)
-    new.rotation_euler = tuple(getattr(ob, "rotation_euler", (0, 0, 0)))
-    new.scale = tuple(ob.scale)
-    _bl.target_collection().objects.link(new)
-    return _bl.obj_info(new)
+    returns="any",
+    doc="复制物体：一个物体给一个位置就是一份，一批物体各复制各的",
+    examples=("复制物体 柱子 [3 3 1]",
+              '复制物体 (找物体 "柱_*") [[0 0 2] [0 0 4]]'))
+def object_duplicate(objects, location, name=None, linked=False):  # noqa: A002
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    spots = [_bl.vec3_rows(_bl.per_object(location, n, i),
+                           op_id="object.duplicate", param="location")[0]
+             for i in range(n)]         # R8：位置先全批验完
+
+    def one(ob, spot, index):
+        data = ob.data
+        if data is not None and not linked and hasattr(data, "copy"):
+            data = data.copy()
+        # `###` 模板：一批时依次编号，否则全都叫同一个名字会被 Blender 改名
+        if name and "###" in name:
+            label = name.replace("###", f"{index + 1:03d}")
+        elif name and n > 1:
+            label = f"{name}_{index + 1:02d}"
+        else:
+            label = name or f"{ob.name}.copy"
+        new = _bl.bpy().data.objects.new(label, data)
+        new.location = tuple(spot) if spot is not None else tuple(ob.location)
+        new.rotation_euler = tuple(getattr(ob, "rotation_euler", (0, 0, 0)))
+        new.scale = tuple(ob.scale)
+        _bl.target_collection().objects.link(new)
+        return _bl.obj_info(new)
+
+    return _bl.shaped(objects, [one(ob, spot, i)
+                                for i, (ob, spot) in enumerate(zip(obs, spots))])
 
 
 @op("object.parent",
@@ -550,7 +569,8 @@ def collection_link(objects, collection, move=True, new=False):
 
 @op("object.origin",
     args=(A("objects", "objects", "物体或物体表"),
-          A("position", "vec3", "原点的世界坐标 [x y z]；写 null 时按模式开关设置",
+          A("position", "any",
+            "原点的世界坐标 [x y z]；一批物体时可以逐个给；写 null 时按模式开关设置",
             nullable=True)),
     opts=(O("geometry", "bool", False, "移到几何中心（默认）"),
           O("mass", "bool", False, "移到质心"),
@@ -560,7 +580,8 @@ def collection_link(objects, collection, move=True, new=False):
     doc="设置物体中点（原点）。传世界坐标直接定位；传 null 时按模式开关设置，默认几何中心",
     examples=("物体中点 杯子 [0 0 0]",
               "物体中点.质心 杯子 null",
-              "创建立方体 0 [0 0 1] | 物体中点 [0 0 0] | 旋转 [0 45 0]"),
+              "创建立方体 0 [0 0 1] | 物体中点 [0 0 0] | 旋转 [0 45 0]",
+              '物体中点 (找物体 "杯_*") [[0 0 0] [0 0 1]]'),
     attributes_before_last=True)
 def object_origin(objects, position, geometry=False, mass=False, volume=False,
                   cursor=False):
@@ -573,8 +594,14 @@ def object_origin(objects, position, geometry=False, mass=False, volume=False,
             ("ORIGIN_CENTER_OF_MASS", mass, "质心"),
             ("ORIGIN_CENTER_OF_VOLUME", volume, "体积中心"),
             ("ORIGIN_CURSOR", cursor, "游标")), "ORIGIN_GEOMETRY")
+    n = len(obs)
+    spots = []
+    for i in range(n):                    # R8：整批先验
+        ref = _bl.per_object(position, n, i)
+        spots.append(None if ref is None else
+                     _bl.vec3_rows(ref, op_id="object.origin", param="position")[0])
     out = []
-    for ob in obs:
+    for ob, position in zip(obs, spots):
         bpy.ops.object.select_all(action="DESELECT")
         ob.select_set(True)
         bpy.context.view_layer.objects.active = ob

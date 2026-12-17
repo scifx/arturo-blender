@@ -10,7 +10,7 @@ import math
 from typing import Any, Iterable, Sequence
 
 from ..core.meshkernel import derive_edges, mesh_elements
-from ..core.registry import OpError
+from ..core.registry import OpError, fuse_signs
 
 try:  # pragma: no cover
     import bpy as _bpy  # type: ignore
@@ -135,6 +135,12 @@ def resolve_object(ref: Any, required: bool = True):
     if isinstance(ref, dict):
         name = (ref.get("name") or ref.get("名称") or ref.get("object")
                 or ref.get("物体"))
+    elif not isinstance(ref, str):
+        # 内部调用会把已经是 bpy 物体对象的东西递进来（批量底座逐项展开时）。
+        # 认它，但只认真的还活着的那种 —— 别把任意结构的 .name 当物体名。
+        candidate = getattr(ref, "name", None)
+        if candidate is not None and bpy().data.objects.get(str(candidate)) is ref:
+            return ref
     if ref is None or name is None:
         if not required:
             return None
@@ -241,6 +247,27 @@ def per_object(value: Any, count: int, index: int) -> Any:
         return value
     if isinstance(value, (list, tuple)) and len(value) == count and all(
             isinstance(item, (list, tuple)) or item is None for item in value):
+        return value[index]
+    return value
+
+
+def per_scalar(value: Any, count: int, index: int) -> Any:
+    """**标量**参数摊到第 index 个物体上 —— 与 :func:`per_object` 分开是有原因的。
+
+    `[1 2 3]` 这种"一排数"的归属只能靠参数本身的形状定：
+
+    * 参数是标量（刀数、帧号、栈位置）→ 它**不可能**是"一个值"，
+      所以长度等于物体数时就是「一人一个」；
+    * 参数本身是向量（`[0 0 1]` 坐标、`[x y z]` 缩放）→ 三个数是**一个值**，
+      这时绝不能再拆，否则 `关键帧位置 球们 12 [0 0 1]` 会在三个物体上
+      各拿到 0、0、1。这正是 :func:`per_object` 只认「元素是列表或 null」的原因。
+
+    所以两个函数并存：结构化参数走 `per_object`，标量参数走这里。
+    """
+    if count <= 1:
+        return value
+    if (isinstance(value, (list, tuple)) and len(value) == count
+            and all(isinstance(v, (int, float, str, bool)) for v in value)):
         return value[index]
     return value
 
@@ -419,12 +446,25 @@ def _edge_key(a, b) -> tuple:
     return (a, b) if a < b else (b, a)
 
 
-def _topology_same(me, verts, faces) -> bool:
-    """新旧拓扑一模一样？是的话根本不用重建网格。"""
+def _topology_same(me, verts, faces, edges=None) -> bool:
+    """新旧拓扑一模一样？是的话根本不用重建网格。
+
+    **边必须一起比。** 这里曾经只看点数和面数：于是给一个「点数、面数都没变、
+    只多了一条边」的网格走快路，新边被整个忽略 —— `添加边` 静默失效，
+    返回的字典还老实说 `edges: 5`，而网格里还是 4 条。
+
+    传进来的 `edges` 通常是 `read_mesh()` 读回来的（等于现有边），那种情况
+    两边集合相同，快路照走；只有真要增删边时才重建。
+    """
     if len(verts) != len(me.vertices) or len(faces) != len(me.polygons):
         return False
     for p, f in zip(me.polygons, faces):
         if tuple(int(i) for i in p.vertices) != tuple(int(i) for i in f):
+            return False
+    if edges:
+        want = {_edge_key(int(a), int(b)) for a, b in edges}
+        have = {_edge_key(*e.vertices) for e in me.edges}
+        if want != have:
             return False
     return True
 
@@ -664,7 +704,7 @@ def write_mesh(ob, verts, edges, faces, keep_materials: bool = True,
     me = mesh_of(ob)
 
     # ---- 快路：拓扑一个字都没变，碰都不要碰几何
-    if _topology_same(me, verts, faces):
+    if _topology_same(me, verts, faces, edges):
         for v, co in zip(me.vertices, verts):
             v.co = list(co)
         me.update()
@@ -894,6 +934,39 @@ def clamp_index(i: int, count: int) -> int:
     if not (0 <= i < count):
         raise OpError("bad_index", index=i, count=count)
     return i
+
+
+def vec3_rows(value: Any, *, op_id: str = "", param: str = "location") -> list:
+    """`[x y z]` 或 `[[x y z] …]` → 位置表（每行都已粘好游离负号）。
+
+    为什么要有它：`location` 这类参数升级成 `any` 之后就不再经过词层的
+    `vec3` 转换，而 Arturo 的 `[0 0 -1]` 是**四个记号**（负号是单独的）。
+    不收这一层，`[4 -4 6]` 会原样变成 `[4, '-', 4, 6]` 砸到 Blender 脸上。
+    """
+    value = fuse_signs(value)
+    if value is None:
+        return [None]
+
+    def row_of(item):
+        item = fuse_signs(item)
+        if (not isinstance(item, (list, tuple)) or len(item) != 3
+                or not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                           for c in item)):
+            raise OpError("bad_type", op=op_id or "?", param=param,
+                          expect="三维坐标 [x y z]", got=str(item))
+        return tuple(float(c) for c in item)
+
+    if (isinstance(value, (list, tuple)) and len(value) == 3
+            and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                    for c in value)):
+        return [row_of(value)]
+    if not isinstance(value, (list, tuple)):
+        raise OpError("bad_type", op=op_id or "?", param=param,
+                      expect="三维坐标 [x y z] 或一批坐标", got=str(value))
+    if not value:
+        raise OpError("bad_type", op=op_id or "?", param=param,
+                      expect="三维坐标 [x y z] 或一批坐标", got="空表")
+    return [row_of(item) for item in value]
 
 
 def vec3(v: Sequence[float] | None, default=(0.0, 0.0, 0.0)) -> tuple:

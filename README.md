@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-5.3-orange.svg)](https://www.blender.org/)
 [![tests](https://img.shields.io/badge/最近完整门禁-20%2F20%20通过-brightgreen.svg)](docs/门禁.md)
-[![status](https://img.shields.io/badge/版本-0.4.21-lightgrey.svg)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/版本-0.5.0-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -105,15 +105,16 @@
 
 | 类 | 个数 | 是什么 | 例 |
 | --- | --- | --- | --- |
-| **A** 已是批量 | 57 | 一个也吃、一批也吃 | `移动`、`倒角`、`上色`、`读取顶点`、`网格统计` |
-| **B** 逐物体展开 | 27 | 现在只收一个，语义天然独立 | `挤出`、`按编号选`、`环切` |
+| **A** 已是批量 | 90 | 一个也吃、一批也吃 | `移动`、`倒角`、`读取顶点`、`按编号选`、`旋转` |
+| **B** 逐物体展开 | 0 | 已经清空 —— 没有词还只收一个物体 | —— |
 | **C** 聚合 / 配对 | 7 | 输出不是输入的镜像，得单独设计 | `合并网格`、`分离元素`、`布尔` |
-| **D** 逐项参数 | 6 | 物体已批量，参数还是单值 | `旋转`、`缩放`、`复制物体` |
+| **D** 逐项参数 | 0 | 已经清空 —— 参数也能一人给一套 | —— |
 | **E** 保持单个 | 33 | 一动就是全局的 | `渲染静帧`、`创建集合`、`跳到帧` |
-| **F** 创建 | 11 | 该收一批坐标 | `创建立方体`、`创建球体` |
+| **F** 创建 | 11 | 收一批坐标就建一排（`###` 是序号） | `创建立方体`、`添加灯光` |
 
-A 全通（含已落地的 8 个读词）；B 剩 27（选区 9 / 改词 18），按提案逐批改；
-C 逐词写清返回形状；D / F 排在它们后面。这张分类表**不许手写**，
+A / B / D / F 全部落地：读词 8 + 选区 9 + 改词 18 + 逐项参数 6 + 创建 11。
+C 类七个词逐词写清了「返回什么」（`分离元素` 还收了一批输入，输出平铺并带来源）。
+这张分类表**不许手写**，
 `python3 tools/audit_batch.py --markdown` 从注册表生成，门禁里有比对。
 改造顺序、到哪一步、还剩什么，全在 [`docs/提案-原语统一.md`](docs/提案-原语统一.md)。
 
@@ -231,7 +232,7 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 | `docs/词典/` | 142 个词条：10 个分册 + 审阅表 + 给 AI 的 JSON |
 | `docs/` | 模型提案、矢量与矩阵、门禁、真机环境、实现笔记（见 [`docs/README.md`](docs/README.md)） |
 | `examples/*.art` | 20 个可运行示例 |
-| `tests/` | 替身 bpy、离线与真机全量关卡、变异测试、性能基准 |
+| `tests/` | 门禁全量关卡（静态 4 关 + 真机 14 关）、变异测试、性能基准 |
 | `CONTRIBUTING.md` | 开发约定、加新操作的步骤 |
 
 **示例阅读顺序**：01 建模（第一次运行）→ 14 节点流（看 `|` 怎么流）→
@@ -262,26 +263,11 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 **输出进信息面板**（左下那个 <kbd>i</kbd> 编辑器），一段输出合成一条记录 ——
 脚本的 `print`、`记录日志`、报错全在那儿，状态栏实时显示最新一行。
 
-### 6.2 不装 Blender 也能验证
+### 6.2 准备一台真机（唯一的验收环境）
 
-仓库自带替身 `bpy`（`tests/fakebpy/bpy.py`），整条链路可以在终端里跑通：
-
-```bash
-python3 tests/run_offline.py             # 示例端到端 + 场景断言      46 项
-python3 tests/run_embedded.py            # 界面不卡 / 停得下来 / 超时   61 项
-python3 tools/check_vocab.py             # 词表体检
-python3 tests/check_examples.py          # 词典例子 + 文档代码块静态检查 210 项
-python3 tests/check_arturo_dialect.py    # 方言自查（try? / <= / => / 负数实参…）
-python3 tools/audit_batch.py --verify docs/提案-原语统一.md   # 分类表与实现同步
-```
-
-**零外部依赖** —— 不用装 Blender，也不用装 arturo：解释器随包、bpy 用替身。
-完整清单（11 关，各管什么）见 [`docs/门禁.md`](docs/门禁.md)。
-
-### 6.3 真机测试（要一个真的 Blender 5.3）
-
-替身只实现了插件用到的那部分 API，**它会替真 bug 打掩护**——0.2.0 修掉的三个 bug
-全是离线全绿、一上真机就炸的。所以真机关卡是必过项：
+**仓库里不再有替身 `bpy`。** 以前有一份 `tests/fakebpy`，把插件用到的那部分 API 仿出来；
+代价是 0.2.0 修掉的三个 bug 全是「替身全绿、一上真机就炸」。假绿灯比没有测试更坏，
+那套东西已经整个删掉：**凡是需要 bpy 的关卡，一律在真 Blender 里跑。**
 
 **首选 [`scifx/blender_bin`](https://github.com/scifx/blender_bin)** —— 那个仓库里就有
 Blender 5.3.1 的 Linux 分片归档、缺的运行库，以及一份 Xvfb + Mesa 软件渲染包：
@@ -291,25 +277,28 @@ Blender 5.3.1 的 Linux 分片归档、缺的运行库，以及一份 Xvfb + Mes
 git clone https://github.com/scifx/blender_bin.git ~/blender_bin
 (cd ~/blender_bin && ./setup.sh --gui-smoke)   # 校验分片 → 解包 → 冒烟（headless / Cycles / EEVEE）
 eval "$(tests/blender_bin.sh --env)"           # 一把设好 BLENDER_BIN / PATH / llvmpipe
-bash tests/gate.sh                             # 离线 11 关 + 真机 9 关，共 20 关
 ```
 
 看到 `BLENDER_SMOKE_OK 5.3.1 Release Candidate`、`BLENDER_CYCLES_RENDER_OK`、
-`BLENDER_GUI_SMOKE_OK`、`BLENDER_EEVEE_SMOKE_OK` 就说明这台机器准备好了。
+`BLENDER_GUI_SMOKE_OK`、`BLENDER_EEVEE_SMOKE_OK`，这台机器就准备好了。
 
-`tests/blender_bin.sh` 是那个仓库的一层薄适配（也能直接当 blender 用），做三件事：
-把自带的运行库与 Xvfb 摆进 `PATH` / `LD_LIBRARY_PATH`、无 GPU 时打开 Mesa llvmpipe、
-并清掉会让自己无限递归的 `BLENDER_BIN`。装到别处就
-`eval "$(BLENDER_BIN_DIR=/path/to/blender_bin tests/blender_bin.sh --env)"`。
+**只认 Blender 5.3**（项目唯一的宿主目标）；4.x 不进矩阵，代码里也不留版本分支。
 
-**备选：官方站直连。** 能访问 `download.blender.org` 的机器上，
-`bash tests/provision.sh` 会自己下载解包（CI 走的就是这条路）。
-两条路装出来的是同一个 5.3，`BLENDER_BIN` 指过去即可。
+想在本地快速自检，可以 `pip install bpy`（PyPI 上目前是 5.0.1）拿它跑
+`tools/check_vocab.py` 这类脚本 —— 那是**写代码时的提示**，版本不对、也不是验收；
+`tests/gate.sh` 不认它。
 
-**只支持 Blender 5.3。** 4.x 不进矩阵：为了让它也绿，代码里得留一路版本判断，
-收益抵不上代价。没有显示器时界面那关自动套 `xvfb-run`，连 Xvfb 都没有就跳过并写明跳过了什么。
+### 6.3 跑门禁
 
-每一关管什么、最近一次记录、为什么单独立一关 —— 见 [`docs/门禁.md`](docs/门禁.md)。
+```bash
+bash tests/gate.sh           # 静态 4 关 + 真机 14 关，共 18 关
+bash tests/gate.sh --static  # 只跑不碰 Blender 的 4 关（冒烟，不算验收）
+```
+
+**没有 `BLENDER_BIN` 时 `gate.sh` 直接退出码 2，一关都不跑** —— 它不会给你一个
+「没跑真机但通过」的结论。真机关卡靠两件事堵假绿灯：`--python-exit-code 3`
+（脚本抛异常时 Blender 不再假装成功退出）和输出里 `Traceback` 的扫描。
+18 关各管什么，见 [`docs/门禁.md`](docs/门禁.md)。
 
 ## 7. 能力概览（141 个注册 op）
 
@@ -419,7 +408,6 @@ createCylinder 0.35 3.0 [0 0 1.5] | subsurf 2 | paint "#C0392B"
   （要编译着色器）：无显卡的机器上示例 04 冷缓存约 30 秒、热缓存 6–8 秒。这不是卡死。
 - 信息面板里的一条报告，是脚本「一轮」吐出来的全部输出合并成的多行条目：
   慢慢打印的脚本（每秒一行）会得到多条，一次性打印的表格只得到一条 —— 这是有意的。
-- 替身 bpy 只覆盖插件用到的 API，不是 Blender 模拟器；真机行为以 Blender 为准。
 - 纯计算比官方 arturo 二进制慢一个数量级（纯 Python 实现的代价），见
   [`docs/实现笔记.md`](docs/实现笔记.md)。
 - pyart 的编译版 `while` 有 500 万次硬上限（上游 `ast.py::_loop_limit`）。

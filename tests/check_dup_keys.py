@@ -56,7 +56,6 @@ def doc_names_match_runtime() -> list:
     import json
 
     sys.path.insert(0, str(ROOT / "addon"))
-    sys.path.insert(0, str(ROOT / "tests" / "fakebpy"))
     from arturo_blender.core import vocab          # noqa: PLC0415
     from arturo_blender.core.registry import REGISTRY  # noqa: PLC0415
 

@@ -71,14 +71,15 @@ def _mod_type(name: str) -> str:
     return ALIASES.get(key, str(name).strip().upper().replace(" ", "_"))
 
 
-def _find(ob, name: str):
+def _find(ob, name: str, required: bool = True):
     mod = ob.modifiers.get(name)
-    if mod is None:
+    if mod is None and required:
         raise OpError("no_modifier", name=name)
     return mod
 
 
-def _apply_settings(mod, settings: dict) -> list[str]:
+def _apply_settings(mod, settings: dict, validate_only: bool = False) -> list[str]:
+    """把一堆设置写到修改器上；``validate_only`` 时只查键名，不落笔（R8 预检用）。"""
     applied = []
     for key, value in (settings or {}).items():
         if isinstance(value, dict) and "name" in value:
@@ -92,7 +93,8 @@ def _apply_settings(mod, settings: dict) -> list[str]:
         if not hasattr(mod, key):
             raise OpError("bad_type", op="modifier.set", param=key,
                           expect=f"a property of {mod.type} modifier", got="unknown")
-        setattr(mod, key, value)
+        if not validate_only:
+            setattr(mod, key, value)
         applied.append(key)
     return applied
 
@@ -574,53 +576,85 @@ def _paint_bevel_weight(ob, indices, kind: str = "edges") -> None:
         layer.data[i].value = 1.0
 
 
-@op("modifier.array", args=(A("objects", "objects", "一个或一批物体"), A("count", "int", "总共几个"),
-                            A("offset", "vec3", "每个之间错开多少 [x y z]")),
+@op("modifier.array",
+    args=(A("objects", "objects", "一个或一批物体"),
+          A("count", "any", "总共几个；一批物体时可以逐个给"),
+          A("offset", "any", "每个之间错开多少 [x y z]；可以逐个给")),
     opts=(O("name", "string", None, "修改器名称"),),
-    returns="dict", doc="阵列：复制成一排",
-    examples=("阵列 柱子 5 [2 0 0]",))
+    returns="any", doc="阵列：复制成一排；一批物体各排各的",
+    examples=("阵列 柱子 5 [2 0 0]",
+              '阵列 (找物体 "柱_*") [3 6] [[1 0 0] [2 0 0]]'))
 def modifier_array(objects, count, offset, name=None):  # noqa: A002
-    return _add(objects, "array",
-                {"count": int(count), "use_relative_offset": False,
-                 "use_constant_offset": True,
-                 "constant_offset_displace": [float(v) for v in offset]}, name)
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    plan = []
+    for i, ob in enumerate(obs):          # R8：整批参数先验完
+        c = int(_bl.per_scalar(count, n, i))
+        off = list(_bl.vec3_rows(_bl.per_object(offset, n, i),
+                                 op_id="modifier.array", param="offset")[0])
+        if c < 1:
+            raise OpError("bad_type", op="modifier.array", param="count",
+                          expect=">= 1", got=str(c))
+        plan.append((ob, {"count": c, "use_relative_offset": False,
+                          "use_constant_offset": True,
+                          "constant_offset_displace": off}))
+
+    out = []
+    for ob, settings in plan:
+        mod = ob.modifiers.new(name=name or "Array", type="ARRAY")
+        if mod is None:
+            raise OpError("blender_error", detail="无法创建 ARRAY 修改器")
+        _apply_settings(mod, settings)
+        out.append(dict(_bl.obj_info(ob), modifier=mod.name))
+    return _bl.shaped(objects, out)
 
 
 @op("modifier.mirror",
     args=(A("objects", "objects", "一个或一批物体"),
-          A("position", "vec3", "镜像平面上的世界坐标 [x y z]")),
+          A("position", "any", "镜像平面上的世界坐标 [x y z]；一批物体时可以逐个给")),
     opts=(O("x", "bool", False, "沿 X 轴镜像"),
           O("y", "bool", False, "沿 Y 轴镜像"),
           O("z", "bool", False, "沿 Z 轴镜像"),
           O("name", "string", None, "修改器名称")),
-    returns="dict", doc="在指定世界坐标上建立镜像平面（内部使用隐藏 Empty）；轴用 .x / .y / .z 选择，可组合，默认 X",
+    returns="any",
+    doc="在指定世界坐标上建立镜像平面（内部使用隐藏 Empty）；轴用 .x / .y / .z 选择，"
+        "可组合，默认 X。一批物体时每件给一个平面坐标，各用各的 Empty",
     examples=('创建立方体 1 [1 0 0] | 镜像.x [0 0 0]',
               '创建立方体 1 [0 1 0] | 镜像.y [0 0 0]',
-              '创建立方体 1 [0 0 1] | 镜像.z [0 0 0]'),
+              '创建立方体 1 [0 0 1] | 镜像.z [0 0 0]',
+              '镜像.x (找物体 "柱_*") [[0 0 0] [0 0 1]]'),
     attributes_before_last=True)
 def modifier_mirror(objects, position, x=False, y=False, z=False,
                     name=None):  # noqa: A002
     import bpy
 
     obs = _bl.resolve_objects(objects)
+    n = len(obs)
     axes = [bool(x), bool(y), bool(z)]
     if not any(axes):
         axes[0] = True
 
     # MirrorModifier 没有可直接写入的平面坐标；它用一个参考物体的原点
     # 定义平面。建一个隐藏的 Empty，这样坐标不必通过改目标物体的原点
-    # 或网格来实现，多个目标也能共用同一个平面。
-    helper = bpy.data.objects.new(_MIRROR_HELPER_PREFIX, None)
-    try:
-        _bl.scene().collection.objects.link(helper)
-        helper.location = tuple(position)
-        helper.empty_display_type = "PLAIN_AXES"
-        helper.empty_display_size = 0.05
-        helper.hide_render = True
-        helper.hide_set(True)
+    # 或网格来实现。**每件一个 Empty** —— 一批物体给一批坐标时，
+    # 共用一只 Empty 会让所有物体都对着同一个平面（那就不是 R9 了）。
+    spots = [_bl.vec3_rows(_bl.per_object(position, n, i),
+                           op_id="modifier.mirror", param="position")[0]
+             for i in range(n)]
 
-        out = []
-        for ob in obs:
+    helpers = []
+    out = []
+    try:
+        for ob, spot in zip(obs, spots):
+            helper = bpy.data.objects.new(_MIRROR_HELPER_PREFIX, None)
+            _bl.scene().collection.objects.link(helper)
+            helper.location = spot
+            helper.empty_display_type = "PLAIN_AXES"
+            helper.empty_display_size = 0.05
+            helper.hide_render = True
+            helper.hide_set(True)
+            helpers.append(helper)
+
             mod = ob.modifiers.new(name=name or "Mirror", type="MIRROR")
             if mod is None:
                 raise OpError("blender_error", detail="无法创建 MIRROR 修改器")
@@ -629,22 +663,39 @@ def modifier_mirror(objects, position, x=False, y=False, z=False,
             out.append(dict(_bl.obj_info(ob), modifier=mod.name))
     except Exception:
         # 创建过程中失败时别把悬空的隐藏 Empty 留在用户文件里。
-        if not any(getattr(mod, "mirror_object", None) is helper
-                   for target in bpy.data.objects for mod in getattr(target, "modifiers", ())):
-            bpy.data.objects.remove(helper, do_unlink=True)
+        for helper in helpers:
+            still_used = any(getattr(mod, "mirror_object", None) is helper
+                             for target in bpy.data.objects
+                             for mod in getattr(target, "modifiers", ()))
+            if not still_used:
+                bpy.data.objects.remove(helper, do_unlink=True)
         raise
     return _bl.shaped(objects, out)
 
 
 @op("modifier.set",
-    args=(A("object", "object", "物体"), A("name", "string", "修改器名称"),
-          A("settings", "dict", "要修改的属性字典")),
-    opts=(), returns="dict", doc="修改已存在修改器的参数")
-def modifier_set(object, name, settings):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    mod = _find(ob, name)
-    keys = _apply_settings(mod, settings)
-    return dict(_bl.obj_info(ob), modifier=mod.name, changed=keys)
+    args=(A("objects", "objects", "物体，一个或一批"), A("name", "string", "修改器名称"),
+          A("settings", "any", "要修改的属性字典；一批物体时可以逐个给")),
+    opts=(), returns="any", doc="修改已存在修改器的参数",
+    examples=('设置修改器 柱 "Bevel" #[宽度: 0.05]',
+              '设置修改器 (找物体 "柱_*") "Bevel" [#[宽度: 0.05] #[宽度: 0.1]]'))
+def modifier_set(objects, name, settings):
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    rows = [_bl.per_object(settings, n, i) for i in range(n)]
+    plan = []
+    for ob, row in zip(obs, rows):       # R8：名字与键名都先验完，再写
+        mod = _find(ob, name)
+        if not isinstance(row, dict):
+            raise OpError("bad_type", op="modifier.set", param="settings",
+                          expect="属性字典", got=str(row))
+        _apply_settings(mod, row, validate_only=True)
+        plan.append((ob, mod, row))
+
+    for _ob, mod, row in plan:
+        _apply_settings(mod, row)
+
+    return _bl.shaped(objects, [_bl.obj_info(ob) for ob, _m, _r in plan])
 
 
 @op("modifier.list", args=(A("objects", "objects", "物体，一个或一批"),), opts=(),
@@ -661,61 +712,93 @@ def modifier_list(objects):
 
 
 @op("modifier.remove",
-    args=(A("object", "object", "物体"), A("name", "string", "修改器名称")),
-    opts=(), returns="dict", doc="删除一个修改器")
-def modifier_remove(object, name):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    mod = _find(ob, name)
-    helper = getattr(mod, "mirror_object", None)
-    ob.modifiers.remove(mod)
-    _cleanup_mirror_helper(helper)
-    return {"object": ob.name, "removed": name}
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("name", "string", "修改器名称（一批物体同一个名字）")),
+    opts=(),
+    returns="any", doc="删除一个修改器；一批物体各删各的",
+    examples=('删除修改器 柱子 "Bevel"',
+              '删除修改器 (找物体 "柱_*") "Bevel"'))
+def modifier_remove(objects, name):
+    obs = _bl.resolve_objects(objects)
+    for ob in obs:                      # R8：同名修改器缺一个就一个都不动
+        _find(ob, name)
+
+    def one(ob):
+        mod = _find(ob, name)
+        helper = getattr(mod, "mirror_object", None)
+        ob.modifiers.remove(mod)
+        _cleanup_mirror_helper(helper)
+        return {"object": ob.name, "removed": name}
+
+    return _bl.shaped(objects, [one(ob) for ob in obs])
 
 
 @op("modifier.apply",
-    args=(A("object", "object", "物体"),),
+    args=(A("objects", "objects", "物体，一个或一批"),),
     opts=(O("name", "string", None, "只应用这个修改器；省略则应用全部"),),
-    returns="dict", doc="把修改器效果烘进网格；默认应用全部修改器",
-    examples=("应用修改器 柱子", '应用修改器.名称: "Bevel" 柱子'))
-def modifier_apply(object, name=None):  # noqa: A002
+    returns="any", doc="把修改器效果烘进网格；默认应用全部修改器",
+    examples=("应用修改器 柱子", '应用修改器.名称: "Bevel" 柱子',
+              '应用修改器 (找物体 "柱_*")'))
+def modifier_apply(objects, name=None):
+    """一批物体逐个烘 —— 每个物体各自决定有没有这个修改器。
+
+    指定了名字而某个物体上没有它，只跳过那一个（它没得可应用），
+    不把整批撂下；不指定名字时，全批全部应用。
+    """
     b = _bl.bpy()
-    ob = _bl.resolve_object(object)
-    names = [name] if name is not None else [m.name for m in ob.modifiers]
-    applied = []
-    for mod_name in names:
-        mod = _find(ob, mod_name)
-        helper = getattr(mod, "mirror_object", None)
-        try:
-            ctx = b.context.copy()
-            ctx["object"] = ob
-            ctx["active_object"] = ob
-            with b.context.temp_override(**ctx):
-                b.ops.object.modifier_apply(modifier=mod_name)
-        except Exception as exc:  # noqa: BLE001
-            raise OpError("blender_error", detail=f"modifier_apply: {exc}") from exc
-        applied.append(mod_name)
-        _cleanup_mirror_helper(helper)
-    return {"object": ob.name, "applied": applied}
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob):
+        names = [name] if name is not None else [m.name for m in ob.modifiers]
+        applied = []
+        for mod_name in names:
+            mod = _find(ob, mod_name, required=(name is None))
+            if mod is None:
+                continue
+            helper = getattr(mod, "mirror_object", None)
+            try:
+                ctx = b.context.copy()
+                ctx["object"] = ob
+                ctx["active_object"] = ob
+                with b.context.temp_override(**ctx):
+                    b.ops.object.modifier_apply(modifier=mod_name)
+            except Exception as exc:  # noqa: BLE001
+                raise OpError("blender_error", detail=f"modifier_apply: {exc}") from exc
+            applied.append(mod_name)
+            _cleanup_mirror_helper(helper)
+        return {"object": ob.name, "applied": applied}
+
+    return _bl.shaped(objects, [one(ob) for ob in obs])
 
 
 @op("modifier.move",
-    args=(A("object", "object", "物体"), A("name", "string", "修改器名称"),
-          A("index", "int", "目标位置（从 0 开始）")),
-    opts=(), returns="dict", doc="调整修改器在栈中的顺序",
-    examples=('移动修改器 柱子 "Bevel" 0',))
-def modifier_move(object, name, index):  # noqa: A002
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("name", "string", "修改器名称"),
+          A("index", "any", "目标位置（从 0 开始）；一批物体时可以逐个给")),
+    opts=(),
+    returns="any", doc="调整修改器在栈中的顺序",
+    examples=('移动修改器 柱子 "Bevel" 0',
+              '移动修改器 (找物体 "柱_*") "Bevel" [0 1]'))
+def modifier_move(objects, name, index):
     b = _bl.bpy()
-    ob = _bl.resolve_object(object)
-    _find(ob, name)
-    try:
-        ctx = b.context.copy()
-        ctx["object"] = ob
-        with b.context.temp_override(**ctx):
-            b.ops.object.modifier_move_to_index(modifier=name, index=int(index))
-    except Exception as exc:  # noqa: BLE001
-        raise OpError("blender_error", detail=f"modifier_move: {exc}") from exc
-    # 交出物体；新的栈顺序在 obj_info 的「修改器表」里看得到
-    return _bl.obj_info(ob)
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    spots = [int(_bl.per_scalar(index, n, i)) for i in range(n)]
+    for ob in obs:                      # R8：全批都查过再动
+        _find(ob, name)
+
+    def one(ob, spot):
+        try:
+            ctx = b.context.copy()
+            ctx["object"] = ob
+            with b.context.temp_override(**ctx):
+                b.ops.object.modifier_move_to_index(modifier=name, index=spot)
+        except Exception as exc:  # noqa: BLE001
+            raise OpError("blender_error", detail=f"modifier_move: {exc}") from exc
+        # 交出物体；新的栈顺序在 obj_info 的「修改器表」里看得到
+        return _bl.obj_info(ob)
+
+    return _bl.shaped(objects, [one(ob, spot) for ob, spot in zip(obs, spots)])
 
 
 def _boolean_choice(op_id, param, choices, default):
@@ -732,8 +815,8 @@ def _boolean_choice(op_id, param, choices, default):
 def _boolean_solver_value(mod, requested):
     """将「快速」映射到当前 Blender 支持的快速求解器枚举。
 
-    旧版把该选项叫 ``FAST``；Blender 5.3 使用 ``FLOAT``。fakebpy 没有
-    RNA 枚举信息，沿用请求值即可。
+    旧版把该选项叫 ``FAST``；Blender 5.3 使用 ``FLOAT``。拿不到 RNA 枚举
+    （例如算子被别处代理）时沿用请求值即可。
     """
     try:
         supported = {item.identifier
