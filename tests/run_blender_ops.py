@@ -360,8 +360,8 @@ def _prepare_parent_space_move() -> None:
 def _join_data_params() -> dict:
     """把两个网格读成字典流，并故意改一个点，验证合并真的消费了数据。"""
     bpy.context.view_layer.update()
-    a = invoke("mesh.data", {"object": "JoinA"}, {})
-    b = invoke("mesh.data", {"object": "JoinB"}, {})
+    a = invoke("mesh.data", {"objects": "JoinA"}, {})
+    b = invoke("mesh.data", {"objects": "JoinB"}, {})
     b["verts"][0][2] += 0.25
     return {"objects": [a, b]}
 
@@ -735,6 +735,92 @@ def make_fixtures() -> None:
     bpy.context.view_layer.update()
 
 
+# ---------------------------------------------------- 读词的批量语义（R1/R6）
+def _check_read_batch() -> None:
+    """八个读词：一个 / 一批 / 空表 / 逐物体参数，四种形状都要守规矩。
+
+    这几条是「原语模型」的验收标准，不是顺手加的冒烟测试：
+
+    * R1 形状保真 —— 给一个还一个（老形状不变），给一批还一批；
+    * R6 批读平铺 —— 一批物体的记录平铺成一个流，每行带 `物体`，顺序 = 输入顺序；
+    * 空表进空表出 —— 读词遇到空表是「没有」，不是报错（写词才该报）。
+
+    `当前选区` 是唯一的例外读词：它一个物体还一个字典，所以批量的结果是
+    「一批字典」，同样跟着输入走。
+    """
+    def mk(name, verts, faces, at):
+        invoke("mesh.fromData", {"verts": verts, "faces": faces, "location": at},
+               {"name": name})
+        return name
+
+    a = mk("RB_A", [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], (0, 0, 0))
+    b = mk("RB_B", [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], [[0, 1, 2, 3]], (4, 0, 0))
+    c = mk("RB_C", [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], (8, 0, 0))
+
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    batch = [a, b, c]
+
+    # ---- 记录流三兄弟：读取顶点 / 读取边 / 读取面
+    # 三个四边形：每个 4 点 / 4 边 / 1 面，断言里的数字才好核对
+    for op_id, per_obj in (("mesh.vertex", 4), ("mesh.edge", 4), ("mesh.face", 1)):
+        one = invoke(op_id, {"objects": a, "index": None}, {})
+        check(f"{op_id} 单物体 → 一串记录",
+              isinstance(one, list) and len(one) == per_obj, f"got {type(one)} {len(one) if isinstance(one, list) else one}")
+        check(f"{op_id} 单物体 + 标量编号 → 一个字典",
+              isinstance(invoke(op_id, {"objects": a, "index": 0}, {}), dict))
+
+        rows = invoke(op_id, {"objects": batch, "index": None}, {})
+        check(f"{op_id} 一批 → 平铺成 {per_obj * 3} 行",
+              isinstance(rows, list) and len(rows) == per_obj * 3, f"got {len(rows)}")
+        check(f"{op_id} 批读顺序 = 输入顺序",
+              [r["object"] for r in rows] == [a] * per_obj + [b] * per_obj + [c] * per_obj,
+              str([r["object"] for r in rows]))
+        check(f"{op_id} 空表进空表出", invoke(op_id, {"objects": [], "index": None}, {}) == [])
+
+    # 逐物体参数：第三批只有 1 个面/点，长度不同也必须按各自物体生效
+    rows = invoke("mesh.face", {"objects": batch, "index": [[0], [0], [0]]}, {})
+    check("读取面 逐物体编号 → 一物一行", [r["object"] for r in rows] == batch)
+    rows = invoke("mesh.vertex", {"objects": batch, "index": [[0, 1], [2], [1, 2]]}, {})
+    check("读取顶点 逐物体编号 → 各自生效",
+          [r["object"] for r in rows] == [a, a, b, c, c], str([r["object"] for r in rows]))
+    rows = invoke("mesh.edge", {"objects": batch, "index": 0}, {})
+    check("读取边 标量编号广播给整批", [r["object"] for r in rows] == batch)
+
+    # ---- 一物体一字典的三个：读取网格 / 网格统计 / 当前选区
+    for op_id, key in (("mesh.data", "verts"), ("mesh.stats", "faces"),
+                       ("mesh.selected", "indices")):
+        one = invoke(op_id, {"objects": a}, {})
+        check(f"{op_id} 单物体 → 一个字典", isinstance(one, dict) and key in one)
+        many = invoke(op_id, {"objects": batch}, {})
+        check(f"{op_id} 一批 → 一批字典（顺序不变）",
+              isinstance(many, list) and [d["name"] for d in many] == batch,
+              str(many)[:120])
+        check(f"{op_id} 空表进空表出", invoke(op_id, {"objects": []}, {}) == [])
+
+    # 混合形状：同一个物体写两次只算一次（R5），嵌一层列表也认
+    two = invoke("mesh.stats", {"objects": [a, [a], b]}, {})
+    check("网格统计 同名去重 + 嵌套列表", [d["name"] for d in two] == [a, b],
+          str([d["name"] for d in two]))
+
+    # ---- 一批一串的两个：列出修改器 / 列出关键帧
+    invoke("modifier.subsurf", {"objects": [b, c], "levels": 1}, {})
+    mods = invoke("modifier.list", {"objects": [a, b, c]}, {})
+    check("列出修改器 一批 → 平铺", [m["object"] for m in mods] == [b, c],
+          str([m.get("object") for m in mods]))
+    check("列出修改器 单物体没修改器 → 空表",
+          invoke("modifier.list", {"objects": a}, {}) == [])
+    check("列出修改器 空表进空表出", invoke("modifier.list", {"objects": []}, {}) == [])
+
+    invoke("anim.keyLocation", {"object": b, "frame": 1,
+                                "location": [4, 0, 0]}, {})
+    keys = invoke("anim.keys", {"objects": [a, b, c]}, {})
+    check("列出关键帧 一批 → 平铺且只含有关键帧的物体",
+          keys and all(k["object"] == b for k in keys), str([k.get("object") for k in keys]))
+    check("列出关键帧 空表进空表出", invoke("anim.keys", {"objects": []}, {}) == [])
+
+
 # --------------------------------------------------------------- 用例表
 # 每条： (op_id, params, opts, checker)
 # params/opts 可以是 dict，也可以是 lambda（需要运行期才知道的值，比如修改器名）
@@ -809,12 +895,13 @@ CASES: list[tuple] = [
      {"name": "LoftOpen", "caps": False},
      lambda r: has("LoftOpen") and faces("LoftOpen") == 3),
     (None, _check_mesh_loft_rejects_invalid_inputs, None, None),
+    (None, _check_read_batch, None, None),
     # ---------------------------------------------------------- 网格读取
-    ("mesh.data", {"object": "Quad"}, {},
+    ("mesh.data", {"objects": "Quad"}, {},
      lambda r: len(r.get("verts", [])) == 4),
-    ("mesh.stats", {"object": "Box"}, {}, lambda r: r.get("faces") == 6),
-    ("mesh.vertex", {"object": "Box", "index": 0}, {}, lambda r: "position" in r or "co" in r),
-    ("mesh.face", {"object": "Box", "index": 0}, {}, lambda r: bool(r)),
+    ("mesh.stats", {"objects": "Box"}, {}, lambda r: r.get("faces") == 6),
+    ("mesh.vertex", {"objects": "Box", "index": 0}, {}, lambda r: "position" in r or "co" in r),
+    ("mesh.face", {"objects": "Box", "index": 0}, {}, lambda r: bool(r)),
     # ---------------------------------------------------------- 着色
     ("mesh.shade", {"objects": "Ball"}, {},
      lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
@@ -857,7 +944,7 @@ CASES: list[tuple] = [
      {}, lambda r: r.get("count", 0) > 0),
     ("mesh.selectBoxFaces", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
-    ("mesh.selected", {"object": "Pad"}, {},
+    ("mesh.selected", {"objects": "Pad"}, {},
      lambda r: isinstance(r.get("indices", r.get("selected")), list)),
     ("mesh.selectAll", {"objects": "Pad"}, {},
      lambda r: r.get("kind") == "object" and r.get("count") == 1
@@ -1065,7 +1152,7 @@ CASES: list[tuple] = [
     (None, _check_mirror_axis_switches, None, None),
     ("modifier.add", {"objects": "Rod", "type": "TRIANGULATE", "settings": {}},
      {"name": "三角化"}, lambda r: "三角化" in mods("Rod")),
-    ("modifier.list", {"object": "Rod"}, {}, lambda r: len(r) == 6),
+    ("modifier.list", {"objects": "Rod"}, {}, lambda r: len(r) == 6),
     ("modifier.set", {"object": "Rod", "name": "Solidify",
                       "settings": {"thickness": 0.09}}, {},
      lambda r: abs(bpy.data.objects["Rod"].modifiers["Solidify"].thickness - 0.09) < 1e-6),
@@ -1212,7 +1299,7 @@ CASES: list[tuple] = [
     ("anim.keyScale", {"object": "Ball", "frame": 12, "scale": [1, 1, 2]}, {}, None),
     ("anim.key", {"object": "Ball", "frame": 6, "path": "hide_viewport", "value": False},
      {}, None),
-    ("anim.keys", {"object": "Ball"}, {}, lambda r: len(r) >= 9),
+    ("anim.keys", {"objects": "Ball"}, {}, lambda r: len(r) >= 9),
     ("anim.interpolation", {"object": "Ball", "type": "LINEAR"}, {"path": "location"},
      lambda r: r.get("changed", 0) > 0),
     ("anim.marker", {"name": "交付", "frame": 12}, {},
@@ -1506,15 +1593,15 @@ CASES: list[tuple] = [
          abs(v.co.z - (BASE["gridz"][i] + 2.0)) < 1e-5
          for i, v in enumerate(bpy.data.objects["Grid"].data.vertices))),
     # 读顶点必须带法线，而且是单位向量
-    ("mesh.vertex", {"object": "Probe", "index": [0, 1]}, {},
+    ("mesh.vertex", {"objects": "Probe", "index": [0, 1]}, {},
      lambda r: isinstance(r, list) and len(r) == 2
      and all(abs(sum(c * c for c in row["normal"]) - 1.0) < 1e-5 for row in r)),
     # 读边：端点、中点、长度、法线齐活；中点必须真的在两端点中间
-    ("mesh.edge", {"object": "Probe", "index": 0}, {},
+    ("mesh.edge", {"objects": "Probe", "index": 0}, {},
      lambda r: isinstance(r, dict) and len(r["verts"]) == 2
      and r["length"] > 0 and len(r["normal"]) == 3
      and _mid_ok("Probe", r)),
-    ("mesh.edge", {"object": "Probe", "index": None}, {},
+    ("mesh.edge", {"objects": "Probe", "index": None}, {},
      lambda r: isinstance(r, list)
      and len(r) == len(bpy.data.objects["Probe"].data.edges)),
     # 按中点挪边：边长不能变（是平移，不是拉伸）
@@ -1533,9 +1620,9 @@ CASES: list[tuple] = [
      and abs(bpy.data.objects["ProbeF"].data.polygons[0].area
              - BASE["face_area0"]) < 1e-5),
     # 整网格读取：不要法线时不该多塞字段，要时两张表都得在
-    ("mesh.data", {"object": "Probe"}, {},
+    ("mesh.data", {"objects": "Probe"}, {},
      lambda r: "vertNormals" not in r),
-    ("mesh.data", {"object": "Probe"}, {"normals": True},
+    ("mesh.data", {"objects": "Probe"}, {"normals": True},
      lambda r: len(r["vertNormals"]) == len(r["verts"])
      and len(r["faceNormals"]) == len(r["faces"])),
     # 自定义法线：设完再读回来，方向要对得上
@@ -1575,7 +1662,7 @@ CASES: list[tuple] = [
      {"increment": True, "local": True},
      lambda r: abs(bpy.data.objects["Turned2"].location[1] - 1.0) < 1e-4),
     # 顶点法线必须按面积加权
-    ("mesh.vertex", {"object": "Weighted", "index": 0}, {},
+    ("mesh.vertex", {"objects": "Weighted", "index": 0}, {},
      lambda r: _aligned_with_big_face(r)),
     # 默认世界方向，位移不随物体朝向旋转
     ("mesh.move", {"objects": "Turned", "position": [1, 0, 0]},

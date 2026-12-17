@@ -160,19 +160,26 @@ def anim_key_visibility(frame, objects, visible, viewport=False, render=False):
     return _bl.shaped(objects, results)
 
 
-@op("anim.keys", args=(A("object", "object", "物体"),), opts=(),
-    returns="block", doc="列出物体上所有的关键帧曲线")
-def anim_keys(object):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    out = []
-    for fc in _bl.action_fcurves(ob):
-        out.append({
-            "path": fc.data_path,
-            "index": int(getattr(fc, "array_index", 0)),
-            "frames": [round(float(kp.co[0]), 3) for kp in fc.keyframe_points],
-            "values": [round(float(kp.co[1]), 6) for kp in fc.keyframe_points],
-        })
-    return out
+@op("anim.keys", args=(A("objects", "objects", "物体，一个或一批"),), opts=(),
+    returns="any", doc="列出物体上所有的关键帧曲线（一个物体或一批，平铺）",
+    examples=("列出关键帧 柱",
+              "找物体 \"灯_*\" | 列出关键帧"))
+def anim_keys(objects):
+    """一批物体时平铺成一个流，每行带 `物体` 字段（R6）。"""
+
+    def one(ob, _at):
+        rows = []
+        for fc in _bl.action_fcurves(ob):
+            rows.append({
+                "object": ob.name,
+                "path": fc.data_path,
+                "index": int(getattr(fc, "array_index", 0)),
+                "frames": [round(float(kp.co[0]), 3) for kp in fc.keyframe_points],
+                "values": [round(float(kp.co[1]), 6) for kp in fc.keyframe_points],
+            })
+        return rows, False
+
+    return _bl.stream_out(objects, one)
 
 
 @op("anim.clear", args=(A("object", "object", "物体"),),

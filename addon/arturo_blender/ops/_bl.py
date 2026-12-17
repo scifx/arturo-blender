@@ -212,6 +212,65 @@ def fan_out(ref: Any, work) -> Any:
     return shaped(ref, [work(ob) for ob in obs])
 
 
+def read_objects(ref: Any) -> list:
+    """读词的入口：**空表进，空表出**。
+
+    写词遇到空表要报错（用户多半是上游断了），但读词不同 ——
+    `读取顶点 找物体 "灯_*" null` 在场景里一个灯都没有时，答案是「没有点」，
+    不是一句报错。其余情况与 `resolve_objects()` 一致（按名去重、保持顺序）。
+    """
+    if isinstance(ref, (list, tuple)) and not ref:
+        return []
+    return resolve_objects(ref)
+
+
+def per_object(value: Any, count: int, index: int) -> Any:
+    """把「一个或一批」的参数摊到第 index 个物体上（R2 广播 / R3 等长）。
+
+    三种写法都要认：
+
+    * `null` / 单个数字 → 每个物体都用它（广播）；
+    * `[[0 1] [3 4]]` → 第几个物体用第几个（长度必须等于物体数）；
+    * `物体数 == 1` → 原样给过去，不做任何拆包（老行为不变）。
+
+    判别「逐物体」的规矩是**每个元素都是列表或 null** —— 因为 `[0 1 2]`
+    对单物体来说是「三个编号」，对三个物体来说才可能是「一人一个」，
+    只看长度会把它认错。
+    """
+    if count <= 1:
+        return value
+    if isinstance(value, (list, tuple)) and len(value) == count and all(
+            isinstance(item, (list, tuple)) or item is None for item in value):
+        return value[index]
+    return value
+
+
+def stream_out(ref: Any, work) -> Any:
+    """读词专用：`work(ob, 第几个) -> (rows, single)`，批量时**平铺**成一个流（R6）。
+
+    读词和改词形状不一样：改词一个物体还一个字典，读词一个物体还一串记录。
+    所以这里不套 `shaped()`，而是：
+
+    * 单个物体 → 保持老形状：编号是标量就还一个字典，是表就还一串；
+    * 一批物体 → 全部记录平铺成一个流，顺序 = 输入顺序。
+
+    平铺而不是嵌套，是因为下游几乎都是 `select` / `map` / 数学词；
+    每一行本来就带 `object`（物体名）字段，归属信息没丢。
+    这也让 `读取顶点 灯们 null | 按编号选 …` 这种接法不需要先 flatten。
+    """
+    obs = read_objects(ref)
+    batch = isinstance(ref, (list, tuple))
+    rows: list = []
+    singles: list = []
+    for position, ob in enumerate(obs):
+        got, single = work(ob, position)
+        rows.extend(got)
+        singles.append(single)
+    if not batch:
+        return rows[0] if (singles and singles[0]) else rows
+    return rows
+
+
 def mesh_of(ob):
     data = getattr(ob, "data", None)
     if data is None or not hasattr(data, "vertices"):

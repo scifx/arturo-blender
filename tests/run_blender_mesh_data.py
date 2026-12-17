@@ -101,7 +101,7 @@ for p in me.polygons:
                             for k in range(p.loop_total))
 
 invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
-sel_n = invoke("mesh.selected", {"object": "Cube"}, {"faces": True})["count"]
+sel_n = invoke("mesh.selected", {"objects": "Cube"}, {"faces": True})["count"]
 invoke("mesh.extrude", {"objects": "Cube", "offset": 0.5}, {})
 me = ob.data
 

@@ -647,12 +647,17 @@ def modifier_set(object, name, settings):  # noqa: A002
     return dict(_bl.obj_info(ob), modifier=mod.name, changed=keys)
 
 
-@op("modifier.list", args=(A("object", "object", "物体"),), opts=(),
-    returns="block", doc="列出物体上的全部修改器")
-def modifier_list(object):  # noqa: A002
-    ob = _bl.resolve_object(object)
+@op("modifier.list", args=(A("objects", "objects", "物体，一个或一批"),), opts=(),
+    returns="any", doc="列出物体上的全部修改器（一个物体或一批，平铺）",
+    examples=("列出修改器 柱",
+              "找物体 \"灯_*\" | 列出修改器"))
+def modifier_list(objects):
     # 行里带物体名，列完还能接着改：`列出修改器 柱子 | 倒角 0.01 2`
-    return [dict(_info(m), object=ob.name) for m in ob.modifiers]
+    # 一批物体时平铺成一个流，顺序 = 输入顺序（R5 / R6）。
+    def one(ob, _at):
+        return [dict(_info(m), object=ob.name) for m in ob.modifiers], False
+
+    return _bl.stream_out(objects, one)
 
 
 @op("modifier.remove",

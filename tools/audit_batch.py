@@ -62,7 +62,7 @@ OVERRIDES: dict[str, tuple[str, str]] = {
     "object.hide": ("A", "批量在共用底座 `_vis` 里"),
     "object.show": ("A", "同上，走 `_vis`"),
     "mesh.toLevel": ("A", "选区层级逐物体转换，已经收一批"),
-    "mesh.selected": ("B", "读当前选择；一批物体 ⇒ 一批选区字典"),
+    "mesh.selected": ("A", "读当前选择；一批物体 ⇒ 一批选区字典（已收一批）"),
     # ---- 全局 / 场景 / 系统：不该批量
     "scene.info": ("E", "场景只有一张"),
     "scene.now": ("E", "当前时间"),
@@ -125,19 +125,7 @@ CREATORS = {
 
 #: B 类内部再分三批推进：只读最安全，选区有 R9 的坑，改动作要 R8 预检。
 B_SPLIT: dict[str, dict[str, str]] = {
-    "读词": {
-        "理由": "只读，最安全；先把 R6 的平铺形状定下来",
-        "ops": {
-            "mesh.vertex": "读完一批 ⇒ 平铺流 + 物体字段",
-            "mesh.edge": "同上",
-            "mesh.face": "同上",
-            "mesh.data": "每物体一份网格载荷 ⇒ 一批（shaped），不平铺",
-            "mesh.stats": "每物体一份统计 ⇒ 一批",
-            "mesh.selected": "每物体一份当前选区 ⇒ 一批",
-            "anim.keys": "每物体一串关键帧 ⇒ 一批",
-            "modifier.list": "每物体一份修改器栈 ⇒ 一批",
-        },
-    },
+
     "选区词": {
         "理由": "有 R9（选择集不串味）的坑，独立一批推进",
         "ops": {
@@ -324,7 +312,8 @@ def main() -> int:
                 for line in problems:
                     print("✗ " + line)
                 return 1
-            print("✓ B 类 35 个词全部归到三个子批次，无重复无遗漏")
+            total = sum(len(payload["ops"]) for payload in B_SPLIT.values())
+            print(f"✓ B 类剩下的 {total} 个词全部归到子批次，无重复无遗漏")
         return 0
 
     table = render_markdown(ops, words)
