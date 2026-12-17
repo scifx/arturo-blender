@@ -405,12 +405,20 @@ def object_scale(objects, factor, relative=False):
     args=(A("objects", "objects", "要复制的物体，一个或一批"),
           A("location", "any", "副本放到哪 [x y z]；一批物体时可以逐个给")),
     opts=(O("name", "string", None, "副本的名字（一批时请用 ### 模板）"),
-          O("linked", "bool", False, "关联复制（共享网格数据）")),
+          O("instance", "bool", False,
+            "实例：与原件共享网格数据（Blender 的 Alt+D）—— 改一个，另一个跟着变"),
+          O("modifiers", "bool", True, "把修改器带过去（软体 / 碰撞也在修改器栈里，归这一项管）"),
+          O("physics", "bool", True, "把物理带过去（刚体、力场）"),
+          O("particles", "bool", True, "把粒子系统带过去")),
     returns="any",
-    doc="复制物体：一个物体给一个位置就是一份，一批物体各复制各的",
+    doc=("复制物体：默认复制出与原件毫无关系的一份 —— 数据自己一份、修改器 / 物理 / 粒子都带走；"
+         "`.实例` 改成共享网格数据，改一个另一个跟着变。父级 / 约束 / 动画不带走："
+         "带上它们，副本就跟原件还有关系了"),
     examples=("复制物体 柱子 [3 3 1]",
-              '复制物体 (找物体 "柱_*") [[0 0 2] [0 0 4]]'))
-def object_duplicate(objects, location, name=None, linked=False):  # noqa: A002
+              "复制物体.实例 柱子 [0 0 2]",
+              "复制物体.修改器: false .物理: false .粒子: false 柱子 [0 0 4]"))
+def object_duplicate(objects, location, name=None, instance=False,
+                     modifiers=True, physics=True, particles=True):
     obs = _bl.resolve_objects(objects)
     n = len(obs)
     spots = [_bl.vec3_rows(_bl.per_object(location, n, i),
@@ -418,9 +426,15 @@ def object_duplicate(objects, location, name=None, linked=False):  # noqa: A002
              for i in range(n)]         # R8：位置先全批验完
 
     def one(ob, spot, index):
-        data = ob.data
-        if data is not None and not linked and hasattr(data, "copy"):
-            data = data.copy()
+        # 先整份复制：修改器、约束、刚体、粒子系统、父级全在副本身上了，
+        # 再按四个开关一件件摘 —— 比手工 new 一个空物体再逐项去补可靠得多
+        # （修改器类型太多，逐个 new + 抄属性必然漏）。
+        new = ob.copy()
+        if not instance:
+            data = getattr(ob, "data", None)
+            if data is not None and hasattr(data, "copy"):
+                new.data = data.copy()      # 数据自己一份：改一个不影响另一个
+
         # `###` 模板：一批时依次编号，否则全都叫同一个名字会被 Blender 改名
         if name and "###" in name:
             label = name.replace("###", f"{index + 1:03d}")
@@ -428,15 +442,58 @@ def object_duplicate(objects, location, name=None, linked=False):  # noqa: A002
             label = f"{name}_{index + 1:02d}"
         else:
             label = name or f"{ob.name}.copy"
-        new = _bl.bpy().data.objects.new(label, data)
-        new.location = tuple(spot) if spot is not None else tuple(ob.location)
-        new.rotation_euler = tuple(getattr(ob, "rotation_euler", (0, 0, 0)))
-        new.scale = tuple(ob.scale)
-        _bl.target_collection().objects.link(new)
-        return _bl.obj_info(new)
+        new.name = label
 
-    return _bl.shaped(objects, [one(ob, spot, i)
-                                for i, (ob, spot) in enumerate(zip(obs, spots))])
+        # 「毫无关系」也包括这几样：父级、约束、动画都会让副本跟别的物体继续牵扯，
+        # 而旧的复制本来就不带它们 —— 行为保持不变。
+        new.parent = None
+        for con in list(new.constraints):
+            new.constraints.remove(con)
+        if new.animation_data is not None:
+            new.animation_data_clear()
+
+        new.location = tuple(spot) if spot is not None else tuple(ob.location)
+        _bl.target_collection().objects.link(new)
+
+        # 粒子系统在 Blender 里就是一枚 PARTICLE_SYSTEM 修改器：先按 `.粒子` 摘，
+        # 再按 `.修改器` 摘其余的 —— 这样「不带修改器、但带粒子」也说得清。
+        if not particles:
+            for mod in [m for m in new.modifiers if m.type == "PARTICLE_SYSTEM"]:
+                new.modifiers.remove(mod)
+        if not modifiers:
+            for mod in [m for m in new.modifiers if m.type != "PARTICLE_SYSTEM"]:
+                new.modifiers.remove(mod)
+        if not physics:
+            _strip_physics(new)
+        return new
+
+    news = [one(ob, spot, i) for i, (ob, spot) in enumerate(zip(obs, spots))]
+    # 刚建出来的物体 matrix_world 还是旧的：不刷新一次，「世界位置」会读成 0
+    # （`.物理: false` 那条路上刚动过刚体世界，更容易撞上）。
+    try:
+        _bl.bpy().context.view_layer.update()
+    except Exception:  # noqa: BLE001
+        pass
+    return _bl.shaped(objects, [_bl.obj_info(ob) for ob in news])
+
+
+def _strip_physics(ob) -> None:
+    """把副本身上的物理摘干净：刚体只能过操作符摘（`rigid_body` 是只读指针），力场把类型清成 NONE。"""
+    if getattr(ob, "rigid_body", None) is not None:
+        b = _bl.bpy()
+        try:
+            with b.context.temp_override(object=ob, active_object=ob,
+                                         selected_objects=[ob]):
+                b.ops.rigidbody.object_remove()
+        except Exception:  # noqa: BLE001
+            # 没有刚体世界 / 操作符不可用时也不能把整条流带崩：能摘就摘，摘不掉就算了。
+            pass
+    fld = getattr(ob, "field", None)
+    if fld is not None:
+        try:
+            fld.type = "NONE"
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @op("object.parent",

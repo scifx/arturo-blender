@@ -120,7 +120,9 @@ OVERRIDES: dict[str, tuple[str, str]] = {
     "modifier.array": ("A", "count 逐物体（per_scalar）、offset 逐物体（per_object）"),
     "modifier.mirror": ("A", "position 逐物体；每件各建一个隐藏 Empty 当镜像平面"),
     "object.origin": ("A", "position 逐物体给，各落各的点"),
-    "object.duplicate": ("A", "一批物体 × 一批位置 = 实例阵列；.名称 支持 ### 模板"),
+    "object.duplicate": ("A", "一批物体 × 一批位置；.名称 支持 ### 模板；"
+                          "四个开关 .实例（共享网格）/ .修改器 / .物理 / .粒子，"
+                          "缺省复制出与原件毫无关系的一份"),
     "render.light": ("F", "location 是 vec3：一批位置 ⇒ 一片灯（配 .名称 模板）"),
     "mesh.text": ("F", "文本是字符串；批量意义不大，保持"),
     "mesh.text": ("E", "文本是一串字符串；「建一排同样的字」用循环更清楚"),

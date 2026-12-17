@@ -1152,6 +1152,101 @@ def _check_write_batch() -> None:
           [tuple(round(c, 1) for c in bpy.data.objects[d["name"]].location[:1])
            for d in dup] == [(10.0,), (20.0,)])
 
+    # 11-b. 复制物体的四个开关：实例 / 修改器 / 物理 / 粒子
+    # t1 身上早就有阵列 + 镜像两枚修改器，正好拿来看「带不带得走」。
+    src = bpy.data.objects[t1]
+    made = invoke("object.duplicate", {"objects": t1, "location": [30, 0, 0]},
+                  {"name": "WB_DUP_独立"})
+    solo = bpy.data.objects[made["name"]]
+    check("复制物体 默认：数据自己一份（改一个不影响另一个）",
+          solo.data is not src.data, f"{solo.data.name} / {src.data.name}")
+    check("复制物体 默认：修改器一并带过来",
+          [m.type for m in solo.modifiers] == [m.type for m in src.modifiers]
+          and len(solo.modifiers) == 2,
+          f"{[m.type for m in solo.modifiers]}")
+
+    made = invoke("object.duplicate", {"objects": t1, "location": [40, 0, 0]},
+                  {"name": "WB_DUP_实例", "instance": True})
+    inst = bpy.data.objects[made["name"]]
+    check("复制物体 .实例：与原件共用同一份网格",
+          inst.data is src.data, f"{inst.data.name} / {src.data.name}")
+    check("复制物体 .实例：修改器仍然各是各的",
+          inst.modifiers[0] is not src.modifiers[0]
+          and [m.type for m in inst.modifiers] == [m.type for m in src.modifiers])
+
+    made = invoke("object.duplicate", {"objects": t1, "location": [50, 0, 0]},
+                  {"name": "WB_DUP_光身", "modifiers": False})
+    bare = bpy.data.objects[made["name"]]
+    check("复制物体 .修改器: false：一件修改器都不带",
+          len(bare.modifiers) == 0, f"{[m.type for m in bare.modifiers]}")
+
+    # 物理：刚体不在修改器栈里，得单独看
+    invoke("rigidbody.set", {"objects": t1}, {"mass": 3.5})
+    made = invoke("object.duplicate", {"objects": t1, "location": [60, 0, 0]},
+                  {"name": "WB_DUP_带刚体"})
+    heavy = bpy.data.objects[made["name"]]
+    check("复制物体 默认：刚体也带过来（质量跟着走）",
+          heavy.rigid_body is not None
+          and abs(heavy.rigid_body.mass - 3.5) < 1e-6
+          and heavy.rigid_body is not src.rigid_body,
+          f"{heavy.rigid_body}")
+    made = invoke("object.duplicate", {"objects": t1, "location": [70, 0, 0]},
+                  {"name": "WB_DUP_无物理", "physics": False})
+    no_phys = bpy.data.objects[made["name"]]
+    check("复制物体 .物理: false：刚体不带走（原件那份还在）",
+          no_phys.rigid_body is None and src.rigid_body is not None,
+          f"{no_phys.rigid_body}")
+
+    # 粒子：Blender 里它就是一枚 PARTICLE_SYSTEM 修改器，所以先按 `.粒子` 摘
+    bpy.ops.object.select_all(action="DESELECT")
+    src.select_set(True)
+    bpy.context.view_layer.objects.active = src
+    bpy.ops.object.particle_system_add()
+    check("复制物体 的源上先装好一套粒子系统", len(src.particle_systems) == 1,
+          f"{len(src.particle_systems)}")
+    made = invoke("object.duplicate", {"objects": t1, "location": [80, 0, 0]},
+                  {"name": "WB_DUP_带粒子"})
+    furry = bpy.data.objects[made["name"]]
+    check("复制物体 默认：粒子系统也带过来",
+          len(furry.particle_systems) == 1, f"{len(furry.particle_systems)}")
+    check("复制物体 的返回值里能读到粒子数", made.get("particles") == 1,
+          str(made.get("particles")))
+    made = invoke("object.duplicate", {"objects": t1, "location": [90, 0, 0]},
+                  {"name": "WB_DUP_无粒子", "particles": False})
+    bald = bpy.data.objects[made["name"]]
+    check("复制物体 .粒子: false：粒子系统不带走",
+          len(bald.particle_systems) == 0 and len(src.particle_systems) == 1,
+          f"{len(bald.particle_systems)}")
+    made = invoke("object.duplicate", {"objects": t1, "location": [100, 0, 0]},
+                  {"name": "WB_DUP_只粒子", "modifiers": False})
+    only_ps = bpy.data.objects[made["name"]]
+    check("复制物体 .修改器: false 但 .粒子 仍开：只留粒子那一枚",
+          [m.type for m in only_ps.modifiers] == ["PARTICLE_SYSTEM"],
+          f"{[m.type for m in only_ps.modifiers]}")
+
+    # 父级 / 约束 / 动画不带走：带上它们副本就跟别的物体还牵着
+    invoke("object.parent", {"child": t2, "parent": t1}, {})
+    bpy.data.objects[t2].constraints.new("COPY_LOCATION")
+    made = invoke("object.duplicate", {"objects": t2, "location": [110, 0, 0]},
+                  {"name": "WB_DUP_脱钩"})
+    freed = bpy.data.objects[made["name"]]
+    check("复制物体 不带走父级 / 约束（副本是自由物体）",
+          freed.parent is None and len(freed.constraints) == 0,
+          f"{freed.parent} / {len(freed.constraints)}")
+    check("复制物体 副本落在给的位置上（不按父级坐标系算）",
+          tuple(round(c, 1) for c in freed.location) == (110.0, 0.0, 0.0),
+          str(tuple(round(c, 1) for c in freed.location)))
+    # 清场：别把父级 / 刚体 / 粒子留在别的用例的物体上
+    for con in list(bpy.data.objects[t2].constraints):
+        bpy.data.objects[t2].constraints.remove(con)
+    bpy.data.objects[t2].parent = None
+    invoke("rigidbody.clear", {"objects": t1}, {})
+    bpy.ops.object.select_all(action="DESELECT")
+    src.select_set(True)
+    bpy.context.view_layer.objects.active = src
+    while len(src.particle_systems):
+        bpy.ops.object.particle_system_remove()
+
     # 12. 写词空表要报错，读词才空进空出
     for op_id, params in (("mesh.subdivide", {"objects": [], "cuts": 1}),
                           ("modifier.apply", {"objects": []}),
@@ -1581,8 +1676,19 @@ CASES: list[tuple] = [
      lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
     ("mesh.scale", {"objects": "Spike", "factor": [1, 1, 1.2]}, {},
      lambda r: abs(bpy.data.objects["Spike"].scale[2] - 1.2) < 1e-5),
+    # 复制出来的数据必须自己一份（.实例 才是共享），这是「毫无关系」的定义
     ("object.duplicate", {"objects": "Spike", "location": [1, 3, 0]},
-     {"name": "Spike-copy", "linked": False}, lambda r: has("Spike-copy")),
+     {"name": "Spike-copy", "instance": False},
+     lambda r: has("Spike-copy")
+     and bpy.data.objects["Spike-copy"].data is not bpy.data.objects["Spike"].data),
+    # .实例 = 共享同一份网格（Blender 的 Alt+D）
+    ("object.duplicate", {"objects": "Spike", "location": [-1, 3, 0]},
+     {"name": "Spike-linked", "instance": True},
+     lambda r: bpy.data.objects["Spike-linked"].data is bpy.data.objects["Spike"].data),
+    # .修改器: false → 一枚都不带
+    ("object.duplicate", {"objects": "Spike", "location": [1, -3, 0]},
+     {"name": "Spike-bare", "modifiers": False},
+     lambda r: len(bpy.data.objects["Spike-bare"].modifiers) == 0),
     ("object.parent", {"child": "Spike-copy", "parent": "Box"}, {"keepTransform": True},
      lambda r: bpy.data.objects["Spike-copy"].parent is bpy.data.objects["Box"]),
     ("object.select", {"objects": "Box"}, {},

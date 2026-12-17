@@ -227,10 +227,10 @@
     "y": "Y",
     "z": "Z",
     "matrix": "矩阵",
-    "linked": "关联复制",
     "collection": "集合",
     "children": "子物体表",
     "active": "活动",
+    "particles": "粒子数",
     "previous": "原名",
     "constraint": "约束名",
     "constraints": "约束数",
@@ -350,7 +350,10 @@
     "mode": "方式",
     "move": "移出原集合",
     "placeholder": "占位",
-    "linked": "关联复制",
+    "instance": "实例",
+    "modifiers": "修改器",
+    "physics": "物理",
+    "particles": "粒子",
     "keepTransform": "保持变换",
     "parent": "父级",
     "child": "子物体",
@@ -919,9 +922,9 @@
     },
     "object.duplicate": {
       "word": "复制物体",
-      "doc": "复制一个物体并放到新位置",
+      "doc": "默认复制出与原件毫无关系的一份：网格数据自己一份，修改器 / 物理 / 粒子一并带走；`.实例` 改成共享网格数据（改一个另一个跟着变）；父级 / 约束 / 动画不带走。三个开关 `.修改器` / `.物理` / `.粒子` 默认都开，关掉就不带那一样",
       "example": [
-        "复制物体 \"柱子\" [3 3 1]"
+        "复制物体 \"柱子\" [3 3 1]\n复制物体.实例 \"柱子\" [0 0 2]\n复制物体.修改器: false .物理: false .粒子: false \"柱子\" [0 0 4]"
       ]
     },
     "object.parent": {

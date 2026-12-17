@@ -28,7 +28,9 @@ PARAM_WORDS = {
     "strength": "强度", "message": "内容", "locale": "语言", "domain": "领域",
     "interval": "间隔", "data": "数据", "mode": "方式", "move": "移出原集合",
     "placeholder": "占位",
-    "linked": "关联复制", "keepTransform": "保持变换", "parent": "父级",
+    # 复制物体的四个开关：实例 / 修改器 / 物理 / 粒子（旧名 .关联复制 已并入 .实例）
+    "instance": "实例", "modifiers": "修改器", "physics": "物理", "particles": "粒子",
+    "keepTransform": "保持变换", "parent": "父级",
     "child": "子物体", "collection": "集合", "relative": "相对", "inside": "朝内",
     "space": "坐标系", "normals": "法线", "normal": "法线",
     "clear": "清除", "paths": "路径",
@@ -158,7 +160,12 @@ OPS = {
  "io.import":       ("导入模型", "导入模型文件，给文件夹就全导", '导入模型 "examples/assets/triangle.obj"'),
  "io.export":       ("导出模型", "导出模型，可一物一文件", '导出模型 "椅子" "/tmp/arturo-public-example.obj"'),
  "io.formats":      ("模型格式", "能导入导出哪些格式", "模型格式"),
- "object.duplicate":("复制物体", "复制一个物体并放到新位置", '复制物体 "柱子" [3 3 1]'),
+ "object.duplicate":("复制物体",
+   "默认复制出与原件毫无关系的一份：网格数据自己一份，修改器 / 物理 / 粒子一并带走；"
+   "`.实例` 改成共享网格数据（改一个另一个跟着变）；父级 / 约束 / 动画不带走。"
+   "三个开关 `.修改器` / `.物理` / `.粒子` 默认都开，关掉就不带那一样",
+   '复制物体 "柱子" [3 3 1]\n复制物体.实例 "柱子" [0 0 2]\n'
+   '复制物体.修改器: false .物理: false .粒子: false "柱子" [0 0 4]'),
  "object.parent":   ("设置父子", "把一个或一批子物体挂到同一个父物体下面", '设置父子 "轮子" "车身"'),
  "object.select":   ("选中物体", "在大纲/视图里选中物体；方式用互斥开关指定", '选中物体 "目标"'),
  "collection.create":("创建集合", "新建一个集合（图层/分组）", '创建集合 "道具"'),
@@ -363,7 +370,7 @@ FIELDS = {
  "faceNormals": "面法线", "file": "文件", "files": "文件数",
  "detail": "明细", "bytes": "字节", "savedTo": "存到", "formats": "格式表", "note": "说明",
  "names": "名称表", "x": "X", "y": "Y", "z": "Z", "matrix": "矩阵",
- "linked": "关联复制", "collection": "集合", "children": "子物体表", "active": "活动",
+ "collection": "集合", "children": "子物体表", "active": "活动", "particles": "粒子数",
  # —— 批量 / 约束 / 刚体 ——
  "previous": "原名", "constraint": "约束名", "constraints": "约束数",
  "target": "目标", "influence": "影响", "rigidBody": "刚体",
