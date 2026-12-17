@@ -1794,6 +1794,19 @@ CASES: list[tuple] = [
     ("rigidbody.enable", {"objects": ["Box", "Ball"], "state": False}, {},
      lambda r: bpy.data.objects["Box"].rigid_body.enabled is False
      and bpy.data.objects["Box"].rigid_body.mass > 0),
+    # `.动画`（kinematic）= 由动画驱动：位置交给动画 / 每帧改 transform，不受重力。
+    # 这里验它真落到 bpy 上、并且从返回值能读回来；「推 60 帧不掉、还挡得住东西」
+    # 的行为面在 examples/08-物理.art 里实测（示例端到端那一关）。
+    ("rigidbody.enable", {"objects": ["Box", "Ball"], "state": True},
+     {"kinematic": True},
+     lambda r: bpy.data.objects["Box"].rigid_body.kinematic is True
+     and bpy.data.objects["Ball"].rigid_body.kinematic is True
+     and bpy.data.objects["Box"].rigid_body.enabled is True
+     and all(row.get("kinematic") is True
+             for row in (r if isinstance(r, list) else [r]))),
+    ("rigidbody.enable", {"objects": "Box", "state": True},
+     {"kinematic": False},
+     lambda r: bpy.data.objects["Box"].rigid_body.kinematic is False),
     ("rigidbody.clear", {"objects": ["Box", "Ball"]}, {},
      lambda r: bpy.data.objects["Box"].rigid_body is None),
     # ------------------------------------------------- 布尔

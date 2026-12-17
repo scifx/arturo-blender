@@ -99,7 +99,7 @@ def _rb_info(ob) -> dict:
           O("bounce", "number", None, "弹性"),
           O("margin", "number", None, "碰撞边距"),
           O("enabled", "bool", None, "动力学开关；关掉就停在原地不参与解算"),
-          O("kinematic", "bool", None, "由动画驱动：自己不受重力，但推得动别人")),
+          O("kinematic", "bool", None, "`.动画`：由动画驱动，自己不受重力，但推得动别人")),
     returns="any", doc="给物体装上刚体",
     examples=("设刚体.质量: 2.0 碎块",
               '找物体 "ground*" | 设刚体 .被动 .形状: "网格"'))
@@ -167,12 +167,12 @@ def _link_rigidbody(ob, w):
     args=(A("objects", "objects", "一个或一批物体"),
           A("state", "bool", "开还是关")),
     opts=(O("kinematic", "bool", None,
-            "顺带设「由动画驱动」：自己不受重力，但推得动别人"),),
+            "顺带设 `.动画`（由动画驱动）：自己不受重力，但推得动别人"),),
     returns="any",
     doc="开关刚体的动力学。关掉的物体停在原地、不参与解算，但刚体设置还在",
     examples=("刚体开关 碎块 false",
               '刚体开关 (找物体 "碎块_*") true',
-              "刚体开关.由动画驱动 平台 false"))
+              "刚体开关.动画: true 平台 true"))
 def rigidbody_enable(objects, state, kinematic=None):
     # 为什么要单独一个词：整堵墙先静止站着，到某一帧再一起「活」过来，
     # 是最常见的拍法。走「卸掉再装回」会丢掉质量/形状/摩擦这些设置，
