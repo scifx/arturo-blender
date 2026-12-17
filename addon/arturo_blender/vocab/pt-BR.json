@@ -122,6 +122,7 @@
     "ior": "Índice de refração do material.",
     "iterations": "Número de iterações do solucionador por quadro.",
     "keepSelection": "Manter selecionada a geometria recém-criada.",
+    "maxSides": "Só fechar furos com no máximo esta quantidade de lados (0 = sem limite).",
     "keepTransform": "Preservar a transformação mundial ao definir o pai.",
     "keepVerts": "Ao apagar componentes, preservar vértices e arestas soltos.",
     "kinematic": "Conduzir o corpo rígido pela animação, em vez da gravidade.",
@@ -244,6 +245,21 @@
     "mesh.toLevel": {
       "word": "converterNivel",
       "doc": "Converte entre vértices, arestas, faces, ilhas conectadas e objetos; exige um destino"
+    },
+    "mesh.rip": {
+      "word": "desconectar",
+      "doc": "Separa os vértices, arestas ou faces selecionados dos vizinhos sem mover nada; use .faces para uma região, .edges para as arestas e .verts para abrir o canto",
+      "example": [
+        "criarCubo 2 [0 0 0] | selecionarVoltadas [0 0 1] | desconectar.faces"
+      ]
+    },
+    "mesh.selectBoundary": {
+      "word": "selecionarContorno",
+      "doc": "Seleciona as aberturas da malha: arestas com uma só face vizinha; use .verts ou .faces para os vértices e faces do contorno"
+    },
+    "mesh.capHoles": {
+      "word": "fecharFuros",
+      "doc": "Fecha cada abertura da malha com uma face; um contorno já coberto por uma face não é furo e é ignorado"
     },
     "object.origin": {
       "word": "definirOrigem",

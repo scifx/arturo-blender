@@ -802,6 +802,270 @@ def merge_by_distance(verts: list[list[float]], faces: list[tuple],
     return out_verts, out_faces, removed
 
 
+# ------------------------------------------------------- 拓扑手术：断开 / 边界 / 封口
+def _edge_key(a: int, b: int) -> tuple[int, int]:
+    return (a, b) if a < b else (b, a)
+
+
+def _edge_faces(faces: Sequence[Sequence[int]]) -> dict[tuple[int, int], list[int]]:
+    """边 → 用到它的面编号（按面绕向记）。"""
+    table: dict[tuple[int, int], list[int]] = {}
+    for fi, f in enumerate(faces):
+        for i in range(len(f)):
+            key = _edge_key(int(f[i]), int(f[(i + 1) % len(f)]))
+            table.setdefault(key, []).append(fi)
+    return table
+
+
+def loose_edges(edges: Sequence[Sequence[int]],
+                faces: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
+    """边表里有、但没有任何面用到的边（松散边）。"""
+    used = set(_edge_faces(faces))
+    out: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    for edge in edges:
+        if len(edge) < 2:
+            continue
+        key = _edge_key(int(edge[0]), int(edge[1]))
+        if key in used or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+def cut_edges(edges: Sequence[Sequence[int]], faces: Sequence[Sequence[int]],
+              kind: str, sel: Iterable[int]) -> set[tuple[int, int]]:
+    """``断开`` 要切开的边。
+
+    - ``faces``：选中区域与未选中区域之间的边（区域内部不切，一整片一起断）
+    - ``edges``：选中的边本身
+    - ``verts``：选中顶点的所有相邻边（把那个角掰开）
+    """
+    chosen = {int(i) for i in sel}
+    if kind == "edges":
+        out = set()
+        for i in chosen:
+            if 0 <= i < len(edges) and len(edges[i]) >= 2:
+                out.add(_edge_key(int(edges[i][0]), int(edges[i][1])))
+        return out
+    table = _edge_faces(faces)
+    if kind == "verts":
+        return {key for key in table if key[0] in chosen or key[1] in chosen}
+    out = set()
+    for key, users in table.items():
+        inside = any(u in chosen for u in users)
+        outside = any(u not in chosen for u in users)
+        if inside and outside:
+            out.add(key)
+    return out
+
+
+def rip(verts: list[list[float]], edges: Sequence[Sequence[int]],
+        faces: list[tuple], kind: str, sel: Iterable[int],
+        prov: dict | None = None):
+    """断开：**位置一个点都不动，只把共享的顶点拆开**。
+
+    对每个顶点，看它周围的「角」（每个用到它的面各一个角，松散的边也算一个）。
+    两个角只要通过一条**没被切开的边**相连，就属于同一组；同组共用一个顶点，
+    不同组各拿一个坐标完全相同的副本。
+
+    返回 ``(verts, edges, faces, changed_faces, split, islands)``：
+
+    - ``changed_faces``：被拆开的面（给「保留选区」用）
+    - ``split``：新复制出来的顶点数
+    - ``islands``：断开后网格的连通块数（等于随后 ``分离元素`` 会拆出几块）
+    """
+    n_before = len(verts)
+    cut = cut_edges(edges, faces, kind, sel)
+    if not cut:
+        if prov is not None:
+            _prov_identity(prov, n_before, len(faces))
+        return ([list(v) for v in verts], [tuple(e) for e in edges],
+                [tuple(f) for f in faces], [], 0,
+                len(mesh_elements(verts, edges, faces)))
+
+    loose = loose_edges(edges, faces)
+
+    # ---- 收集每个「角」：面角是 (fi, 环位置)，松散边角是 ("e", ei, 端点)
+    corner_vert: list[int] = []
+    by_face_corner: dict[tuple[int, int], int] = {}
+    by_loose_corner: dict[tuple[int, int], int] = {}
+    uses: dict[int, list[int]] = {}
+    # 顶点 -> 边 key -> 用到这条边、且在这条边上的角
+    at_vertex: dict[int, dict[tuple[int, int], list[int]]] = {}
+
+    for fi, f in enumerate(faces):
+        m = len(f)
+        for k in range(m):
+            v = int(f[k])
+            cid = len(corner_vert)
+            corner_vert.append(v)
+            by_face_corner[(fi, k)] = cid
+            uses.setdefault(v, []).append(cid)
+            nxt = int(f[(k + 1) % m])
+            prev = int(f[(k - 1) % m])
+            at_vertex.setdefault(v, {}).setdefault(_edge_key(v, nxt), []).append(cid)
+            at_vertex.setdefault(v, {}).setdefault(_edge_key(v, prev), []).append(cid)
+    for ei, (a, b) in enumerate(loose):
+        for side, v, other in ((0, a, b), (1, b, a)):
+            cid = len(corner_vert)
+            corner_vert.append(v)
+            by_loose_corner[(ei, side)] = cid
+            uses.setdefault(v, []).append(cid)
+            at_vertex.setdefault(v, {}).setdefault(_edge_key(v, other), []).append(cid)
+
+    # ---- 并查集：同一条「没被切开的边」把两侧的角并成一组
+    parent = list(range(len(corner_vert)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(x: int, y: int) -> None:
+        rx, ry = find(x), find(y)
+        if rx != ry:
+            parent[max(rx, ry)] = min(rx, ry)
+
+    for v, by_edge in at_vertex.items():
+        for key, cids in by_edge.items():
+            if key in cut:
+                continue
+            for cid in cids[1:]:
+                union(cids[0], cid)
+
+    # ---- 每个顶点的第一组保留原编号，其余组各复制一个点
+    new_index: dict[int, int] = {}          # 角 -> 新顶点编号
+    out_verts = [list(v) for v in verts]
+    src_of_new: list[int] = []              # 新顶点复制自谁（给 prov 用）
+    split = 0
+    for v, cids in uses.items():
+        groups: dict[int, list[int]] = {}
+        for cid in sorted(cids):
+            groups.setdefault(find(cid), []).append(cid)
+        # 原编号留给**角最多的那一组**（面越大越该留在原处，断下来的小块拿副本），
+        # 一样大时按角的先后定，保证同一份网格每次断出来的编号完全一样。
+        first = True
+        for root in sorted(groups, key=lambda r: (-len(groups[r]), groups[r][0])):
+            target = v if first else len(out_verts)
+            if not first:
+                out_verts.append(list(verts[v]))
+                src_of_new.append(v)
+                split += 1
+            first = False
+            for cid in groups[root]:
+                new_index[cid] = target
+
+    # ---- 按角重写面与松散边
+    out_faces: list[tuple] = []
+    changed: list[int] = []
+    for fi, f in enumerate(faces):
+        nf = tuple(new_index[by_face_corner[(fi, k)]] for k in range(len(f)))
+        if nf != tuple(f):
+            changed.append(fi)
+        out_faces.append(nf)
+
+    out_loose: list[tuple[int, int]] = []
+    for ei in range(len(loose)):
+        a = new_index[by_loose_corner[(ei, 0)]]
+        b = new_index[by_loose_corner[(ei, 1)]]
+        if a != b:
+            out_loose.append((a, b))
+
+    out_edges = derive_edges(out_faces)
+    seen = {_edge_key(*e) for e in out_edges}
+    for edge in out_loose:
+        key = _edge_key(*edge)
+        if key not in seen:
+            seen.add(key)
+            out_edges.append(key)
+
+    islands = len(mesh_elements(out_verts, out_edges, out_faces))
+    if prov is not None:
+        prov["verts"] = list(range(n_before)) + src_of_new
+        prov["faces"] = list(range(len(faces)))
+    return out_verts, out_edges, out_faces, changed, split, islands
+
+
+def boundary_edges(edges: Sequence[Sequence[int]],
+                   faces: Sequence[Sequence[int]]) -> list[int]:
+    """边界边：只被一张面贴着的边。返回它们在 ``edges`` 里的编号。"""
+    table = _edge_faces(faces)
+    out = []
+    for i, edge in enumerate(edges):
+        if len(edge) < 2:
+            continue
+        if len(table.get(_edge_key(int(edge[0]), int(edge[1])), [])) == 1:
+            out.append(i)
+    return out
+
+
+def boundary_loops(edges: Sequence[Sequence[int]],
+                   faces: Sequence[Sequence[int]]) -> list[list[int]]:
+    """把边界边串成一圈一圈（顶点编号按走向排列）。
+
+    只走「相邻面绕向反过来」的方向，这样沿着环走一圈得到的就是补面的正确朝向。
+    非流形（一个点接了三条以上边界边）处直接断开，各段各算一圈。
+    """
+    table = _edge_faces(faces)
+    next_of: dict[int, int] = {}
+    for f in faces:
+        m = len(f)
+        for i in range(m):
+            a, b = int(f[i]), int(f[(i + 1) % m])
+            if len(table.get(_edge_key(a, b), [])) != 1:
+                continue
+            # 面是 a→b 用的这条边，补面就应该 b→a 走
+            next_of[b] = a
+    loops: list[list[int]] = []
+    used: set[tuple[int, int]] = set()
+    for start in sorted(next_of):
+        if (start, next_of[start]) in used:
+            continue
+        loop = [start]
+        used.add((start, next_of[start]))
+        cur = next_of[start]
+        while cur != start and cur in next_of and len(loop) <= len(next_of):
+            nxt = next_of[cur]
+            if (cur, nxt) in used:
+                break
+            used.add((cur, nxt))
+            loop.append(cur)
+            cur = nxt
+        if cur == start and len(loop) >= 3:
+            loops.append(loop)
+    return loops
+
+
+def fill_holes(verts: Sequence[Sequence[float]], edges: Sequence[Sequence[int]],
+               faces: list[tuple], max_sides: int = 0,
+               only_edges: set[tuple[int, int]] | None = None):
+    """封口：给每个真正的洞补一张面。返回 ``(faces, added_indices)``。
+
+    **已经被一张面原样盖住的环不算洞。** 断下来的那块面只有一圈边界，
+    但它自己就是那张「盖住」的面；再补一张就是两块面贴在一起（z-fighting）。
+    判据是硬条件：环上的顶点集合与某个已有的面完全相同。
+    """
+    covered = {frozenset(int(v) for v in f) for f in faces}
+    out = list(faces)
+    added: list[int] = []
+    for loop in boundary_loops(edges, faces):
+        if max_sides and len(loop) > int(max_sides):
+            continue
+        if only_edges is not None:
+            keys = {_edge_key(loop[i], loop[(i + 1) % len(loop)])
+                    for i in range(len(loop))}
+            if not keys <= only_edges:
+                continue
+        if frozenset(loop) in covered:
+            continue
+        out.append(tuple(loop))
+        added.append(len(out) - 1)
+    return out, added
+
+
 def smooth_verts(verts: list[list[float]], faces: list[tuple],
                  sel: Iterable[int] | None = None, iterations: int = 1,
                  factor: float = 0.5) -> int:

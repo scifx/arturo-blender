@@ -275,8 +275,8 @@ def main() -> int:
         examples = list(spec.get("examples") or [])
         check(len(examples) == 1, f"runtime.{key} must have exactly one example, got {len(examples)}")
         checks.append((f"runtime.{key}", examples[0]))
-    check(len(public) == 138 and len(runtime) == 4 and len(checks) == 142,
-          f"expected 138 ops + 4 runtime words = 142 examples; got {len(public)} + {len(runtime)} = {len(checks)}")
+    check(len(public) == 141 and len(runtime) == 4 and len(checks) == 145,
+          f"expected 141 ops + 4 runtime words = 145 examples; got {len(public)} + {len(runtime)} = {len(checks)}")
 
     # Instrument the interpreter's operation dispatch for the duration of this
     # audit. A zero exit code is insufficient: Arturo can successfully parse a

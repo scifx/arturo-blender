@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 
 from ..core import meshkernel as mk
 from ..core.registry import A, O, OpError, fuse_signs, op
@@ -206,6 +207,46 @@ def mesh_select_indices(objects, indices, verts=False, edges=False, faces=False)
         return _apply_selection(ob, k, chosen)
 
     return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
+
+
+def _boundary_keys(ob):
+    """该物体上「只被一张面贴着」的边，按边表编号返回。"""
+    verts, edges, faces = _bl.read_mesh(ob)
+    return verts, edges, faces, mk.boundary_edges(edges, faces)
+
+
+@op("mesh.selectBoundary",
+    args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=_COMPONENT_FLAGS + (O("cancel", "bool", False, "取消这层选择"),),
+    returns="any",
+    doc="选择边界：把网格的开口（只被一张面贴着的边）选出来。"
+        "`.点` 选边界上的点，`.面` 选挨着边界的面；默认选边。"
+        "配合「断开」与「封口」用：断开之后先看看断口在哪，再补上",
+    examples=("选择边界 块", "选择边界.点 块", "断开.面 块 | 选择边界.面 块"))
+def mesh_select_boundary(objects, verts=False, edges=False, faces=False, cancel=False):
+    kind = _kind_from_flags("mesh.selectBoundary", default="edges", verts=verts,
+                            edges=edges, faces=faces,
+                            allowed=("verts", "edges", "faces"))
+    obs = _bl.resolve_objects(objects)
+    out = []
+    for ob in obs:
+        v3, e3, f3, boundary = _boundary_keys(ob)
+        if cancel:
+            chosen = []
+        elif kind == "edges":
+            chosen = boundary
+        elif kind == "verts":
+            chosen = sorted({int(v) for i in boundary for v in e3[i][:2]})
+        else:
+            keys = {tuple(sorted((int(e3[i][0]), int(e3[i][1])))) for i in boundary}
+            chosen = []
+            for fi, f in enumerate(f3):
+                m = len(f)
+                if any(tuple(sorted((int(f[k]), int(f[(k + 1) % m])))) in keys
+                       for k in range(m)):
+                    chosen.append(fi)
+        out.append(_apply_selection(ob, kind, chosen))
+    return _bl.shaped(objects, out)
 
 
 def _view3d_override(context):
@@ -1865,6 +1906,122 @@ def mesh_separate(objects, name=None):  # noqa: A002
                 row["source"] = origin
             out.append(row)
     return out
+
+
+# ------------------------------------------------------------- 拓扑手术
+#: 断开 / 封口这些要重建网格的词，和「挤出」遇到同一个问题：
+#: `from_pydata` 不能在编辑模式下重建拓扑。这里统一把编辑模式收起来，
+#: 干完再切回去 —— 用户按了 Ctrl+Tab 进来的，出去还得在那个模式里。
+@contextmanager
+def _object_mode(obs):
+    b = _bl.bpy()
+    context = b.context
+    view_layer = context.view_layer
+    active_before = view_layer.objects.active
+    edit_obs = [ob for ob in obs if getattr(ob, "mode", "") == "EDIT"]
+    restore = bool(edit_obs)
+    if restore:
+        view_layer.objects.active = (active_before
+                                     if getattr(active_before, "mode", "") == "EDIT"
+                                     else edit_obs[0])
+        b.ops.object.mode_set(mode="OBJECT")
+    try:
+        yield
+    finally:
+        if restore:
+            view_layer.objects.active = (active_before if active_before is not None
+                                         else edit_obs[0])
+            b.ops.object.mode_set(mode="EDIT")
+
+
+@op("mesh.rip",
+    args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=_COMPONENT_FLAGS + (O("keepSelection", "bool", True,
+                              "把断开出来的那一侧设为选区"),),
+    returns="any",
+    doc="断开：位置一个点都不动，只把选中的点 / 边 / 面与邻居拆开（副本与原点的坐标完全重合）。"
+        "`.面` 断开一片区域、`.边` 断开选中的边、`.点` 把那个角掰开；"
+        "断开之后用「选择边界」看断口、用「封口」补洞、用「分离元素」把断下来的那块拿走",
+    examples=("按编号选.面 块 [0] | 断开.面 块",
+              "按编号选.边 块 [0 1 3 5] | 断开.边 块",
+              "按编号选.点 块 [0] | 断开.点 块"))
+def mesh_rip(objects, verts=False, edges=False, faces=False, keepSelection=True):
+    kind = _kind_from_flags("mesh.rip", default="faces", verts=verts, edges=edges,
+                            faces=faces, allowed=("verts", "edges", "faces"))
+    obs = _bl.resolve_objects(objects)
+    # 先把整批要用的数据取齐：选区缺一个、编号越界，都要在**动手之前**报错（R8）。
+    plan = []
+    for ob in obs:
+        if getattr(ob, "type", "MESH") != "MESH":
+            raise OpError("no_mesh", name=ob.name)
+        v3, e3, f3 = _bl.read_mesh(ob)
+        chosen = _bl.get_selection(ob, kind)
+        plan.append((ob, v3, e3, f3, chosen))
+
+    rows = []
+    with _object_mode(obs):
+        for ob, v3, e3, f3, chosen in plan:
+            prov: dict = {}
+            nv, ne, nf, changed, split, islands = mk.rip(
+                v3, e3, f3, kind, chosen, prov=prov)
+            if changed:
+                _bl.write_mesh(ob, nv, ne, nf, prov=prov)
+            selection_after = _bl.set_selection(
+                ob.name, "faces", changed if keepSelection else [])
+            _bl.sync_selection_flags(ob)
+            rows.append(dict(_bl.obj_info(ob), kind=kind, ripped=len(changed),
+                             split=split, islands=islands,
+                             count=len(selection_after),
+                             indices=selection_after))
+    return _bl.shaped(objects, rows)
+
+
+@op("mesh.capHoles",
+    args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=(O("maxSides", "int", 0, "只补边数不超过这个数的洞；0 表示不限"),
+          O("selectedOnly", "bool", False,
+            "只补选区覆盖的那几圈边界（配合「选择边界」用）")),
+    returns="any",
+    doc="封口：把网格的开口一圈一圈补成面。已经被一张面原样盖住的边界环不算洞，不补 —— "
+        "断开下来的那块面只会在原处留下一个洞，另一侧本来就盖着。"
+        "补出来的是一张多边形，非平面的洞会得到非平面 n-gon",
+    examples=("断开.面 块 | 封口 块",
+              "选择边界 块 | 封口.只限选区 块",
+              "封口.最大边数: 8 板"))
+def mesh_cap_holes(objects, maxSides=0, selectedOnly=False):
+    limit = int(maxSides or 0)
+    if limit < 0:
+        raise OpError("bad_type", op="mesh.capHoles", param="maxSides",
+                      expect=">= 0 的整数（0 = 不限）", got=str(maxSides))
+    obs = _bl.resolve_objects(objects)
+    plan = []
+    for ob in obs:
+        if getattr(ob, "type", "MESH") != "MESH":
+            raise OpError("no_mesh", name=ob.name)
+        v3, e3, f3 = _bl.read_mesh(ob)
+        only = None
+        if selectedOnly:
+            picked = _bl.get_selection(ob, "edges", required=False)
+            only = {tuple(sorted((int(e3[i][0]), int(e3[i][1]))))
+                    for i in picked if 0 <= i < len(e3)}
+        plan.append((ob, v3, e3, f3, only))
+
+    rows = []
+    with _object_mode(obs):
+        for ob, v3, e3, f3, only in plan:
+            faces_after, added = mk.fill_holes(v3, e3, f3, limit, only)
+            if added:
+                loose = mk.loose_edges(e3, f3)
+                edges_after = mk.derive_edges(faces_after)
+                known = {tuple(sorted(e)) for e in edges_after}
+                edges_after += [e for e in loose
+                                if tuple(sorted(e)) not in known]
+                prov = {"verts": list(range(len(v3))),
+                        "faces": list(range(len(f3))) + [-1] * len(added)}
+                _bl.write_mesh(ob, v3, edges_after, faces_after, prov=prov)
+            rows.append(dict(_bl.obj_info(ob), capped=len(added),
+                             faces=len(faces_after)))
+    return _bl.shaped(objects, rows)
 
 
 # ------------------------------------------------------------- 转为网格

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""批量能力审计：141 个词，谁已经能「吃一个也吃一批」，谁还不行。
+"""批量能力审计：注册表里每个词，谁已经能「吃一个也吃一批」，谁还不行。
 
 产出 `docs/提案-原语统一.md` 里那张矩阵（**表格由这个脚本生成，别手改**）。
 
@@ -142,7 +142,7 @@ CREATORS = {
 }
 
 
-#: B 类的子批次。0.4.23 起**空了** —— 141 个词里已经没有一个只收单个物体。
+#: B 类的子批次。0.4.23 起**空了** —— 现在没有一个词只收单个物体。
 #: 留着这个壳是因为文档里有一块生成区、审计里有一条 --check：
 #: 将来若有新词按老样子只收一个物体，分类会退回 B，这里就该重新登记。
 B_SPLIT: dict[str, dict[str, str]] = {}
@@ -152,7 +152,7 @@ def b_split_markdown(ops, words) -> str:
     """B 类三个子批次的清单（文档里那张分发表）。"""
     lines = []
     if not B_SPLIT:
-        return ("B 类已清空：141 个词全部收批完成（一个也吃、一批也吃）。\n"
+        return (f"B 类已清空：{len(ops)} 个词全部收批完成（一个也吃、一批也吃）。\n"
                 "新词若只收单个物体，`--check` 会把它重新判成 B，再回这里登记。\n")
     for group, payload in B_SPLIT.items():
         rows = payload["ops"]
@@ -208,7 +208,7 @@ def category_of(op) -> tuple[str, str]:
 
 
 def load_ops() -> list[dict]:
-    """从注册表读出 141 个 op。
+    """从注册表读出全部 op。
 
     需要真正的 ``bpy``：在 Blender 里跑（``blender -b --python tools/audit_batch.py``），
     或者装了 PyPI 的 ``bpy`` 包时直接在 python3 里跑。**没有替身这条路了** ——

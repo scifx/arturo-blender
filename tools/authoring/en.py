@@ -54,6 +54,12 @@ OPS = {
                         'createText.name: "label" "ARTURO" 0.6 [0 0 1] | toMesh | selectAll.faces | extrude 0.2'),
  "mesh.toLevel":       ("toLevel", "Convert between verts, edges, faces, connected islands, and objects; exactly one target switch is required",
                         'selectByIndex.verts panel [0] | toLevel.targetEdges'),
+ "mesh.rip":           ("rip", "Disconnect the selected verts / edges / faces from their neighbours without moving anything: both sides keep coincident vertices until you move one apart; .faces rips a region, .edges rips the selected edges, .verts opens that corner",
+                        'selectByIndex.faces panel [0] | rip.faces panel'),
+ "mesh.selectBoundary": ("selectBoundary", "Select the mesh openings: edges with exactly one adjacent face; .verts picks their vertices, .faces picks the faces along them, edges by default. Use it after rip to see where the gap is",
+                        'selectByIndex.faces panel [0] | rip.faces panel | selectBoundary panel'),
+ "mesh.capHoles":      ("capHoles", "Fill every mesh opening with a face. A boundary loop that an existing face already covers is not a hole and is skipped, so the piece you ripped off leaves a hole on the other side only",
+                        'selectByIndex.faces panel [0] | rip.faces panel | capHoles panel'),
 
  # ---- vectors / rotation / matrices (own dictionary page) ----
  "vec.add":       ("addVectors", "Add two vectors component by component; takes one or a batch, returns the same shape",
@@ -300,6 +306,8 @@ for _key, _doc in {
  "replace":"Replace the current selection (the default selection mode).",
  "select":"Prevent the objects from being selected.",
  "selectedOnly":"Smooth only the currently selected vertices.",
+ "maxSides":"Only fill holes with at most this many sides (0 = no limit).",
+ "keepSelection":"Keep the new geometry selected.",
  "separate":"Export each object as its own file inside the target folder.",
  "shape":"Rigid-body collision shape. Accepted aliases include convex/convexhull, mesh, box, sphere, capsule, cylinder, cone, and compound; the Blender enum identifiers are listed below.",
  "sourceEdges":"Use the current edge selection as the conversion source.",
