@@ -169,7 +169,7 @@ check("顶点组还在", len(ob.vertex_groups) == 1)
 # ---------------------------------------------------------------- 细分
 print("\n[细分]")
 ob, me = build()
-invoke("mesh.subdivide", {"object": "Cube", "cuts": 1}, {"all": True})
+invoke("mesh.subdivide", {"objects": "Cube", "cuts": 1}, {"all": True})
 me = ob.data
 check("UV 层还在", len(me.uv_layers) == 2)
 check("两种材质都还在用", len({p.material_index for p in me.polygons}) == 2,

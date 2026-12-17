@@ -311,26 +311,33 @@ def mesh_shade(objects, smooth=False, flat=False, face=False):
     return _bl.shaped(objects, out)
 
 
-@op("mesh.recalcNormals", args=(A("object", "object", "物体"),),
+@op("mesh.recalcNormals",
+    args=(A("objects", "objects", "物体，一个或一批"),),
     opts=(O("inside", "bool", False, "翻向内侧"),),
-    returns="dict", doc="按几何中心重算面朝向（简化版法线修正）")
-def mesh_recalc_normals(object, inside=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    if not faces:
-        raise OpError("no_mesh", name=ob.name)
-    center = mk.centroid(verts)
-    flipped = 0
-    out = []
-    for f in faces:
-        n = mk.face_normal(verts, f)
-        outward = mk.sub(mk.centroid([verts[i] for i in f]), center)
-        facing = mk.dot(n, outward)
-        want_flip = (facing < 0) if not inside else (facing > 0)
-        if want_flip:
-            out.append(tuple(reversed(f)))
-            flipped += 1
-        else:
-            out.append(tuple(f))
-    _bl.write_mesh(ob, verts, edges, out)
-    return dict(_bl.obj_info(ob), flipped=flipped)
+    returns="any", doc="按几何中心重算面朝向（简化版法线修正）",
+    examples=("重算法线 球",
+              '重算法线 (找物体 "块_*")'))
+def mesh_recalc_normals(objects, inside=False):
+    """每个物体按**自己的**几何中心判内外，不拿整批的中心（R9）。"""
+
+    def one(ob):
+        verts, edges, faces = _bl.read_mesh(ob)
+        if not faces:
+            raise OpError("no_mesh", name=ob.name)
+        center = mk.centroid(verts)
+        flipped = 0
+        out = []
+        for f in faces:
+            n = mk.face_normal(verts, f)
+            outward = mk.sub(mk.centroid([verts[i] for i in f]), center)
+            facing = mk.dot(n, outward)
+            want_flip = (facing < 0) if not inside else (facing > 0)
+            if want_flip:
+                out.append(tuple(reversed(f)))
+                flipped += 1
+            else:
+                out.append(tuple(f))
+        _bl.write_mesh(ob, verts, edges, out)
+        return dict(_bl.obj_info(ob), flipped=flipped)
+
+    return _bl.fan_out(objects, one)

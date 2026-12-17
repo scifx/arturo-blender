@@ -63,6 +63,25 @@ OVERRIDES: dict[str, tuple[str, str]] = {
     "object.show": ("A", "同上，走 `_vis`"),
     "mesh.toLevel": ("A", "选区层级逐物体转换，已经收一批"),
     "mesh.selected": ("A", "读当前选择；一批物体 ⇒ 一批选区字典（已收一批）"),
+    # ---- 改词：0.4.23 收批（会改场景的那一批，R8 预检 + R9 各管各的）
+    "mesh.subdivide": ("A", "逐物体细分；cuts 可逐项给"),
+    "mesh.merge": ("A", "逐物体按距离合并；阈值可逐项给"),
+    "mesh.recalcNormals": ("A", "逐物体按自己的几何中心判内外（R9）"),
+    "mesh.addVertex": ("A", "逐物体加点；position 逐项给（D 的参数并进 objects 入口）"),
+    "mesh.addEdge": ("A", "逐物体连边；indices 逐项给，长度先全批验过（R8）"),
+    "mesh.addFace": ("A", "逐物体造面；indices 逐项给，长度先全批验过（R8）"),
+    "mesh.loopCut": ("A", "逐物体环切；种子边取各自选区，刀数可逐项给"),
+    "modifier.apply": ("A", "逐物体烘修改器；.名称 指定的项缺了就跳过那一件"),
+    "modifier.remove": ("A", "逐物体删；同名修改器缺一个就一个都不动（R8）"),
+    "modifier.move": ("A", "逐物体调栈序；目标位置可逐项给"),
+    "modifier.set": ("A", "逐物体改参数；设置字典可逐项给，键名先全批验过（R8）"),
+    "anim.clear": ("A", "逐物体清动画"),
+    "anim.interpolation": ("A", "逐物体改插值"),
+    "anim.key": ("A", "逐物体打关键帧；帧号可逐项给"),
+    "anim.keyLocation": ("A", "同上；帧号与坐标都可逐项给"),
+    "anim.keyRotation": ("A", "同上"),
+    "anim.keyScale": ("A", "同上"),
+    "material.assign": ("A", "一个材质、一批物体：材质先查一次再逐物体上"),
     # ---- 全局 / 场景 / 系统：不该批量
     "scene.info": ("E", "场景只有一张"),
     "scene.now": ("E", "当前时间"),
@@ -123,38 +142,18 @@ CREATORS = {
 }
 
 
-#: B 类内部再分三批推进：只读最安全，选区有 R9 的坑，改动作要 R8 预检。
-B_SPLIT: dict[str, dict[str, str]] = {
-
-    "改词": {
-        "理由": "会真改场景，必须有 R8 预检 + 批量用例",
-        "ops": {
-            "mesh.addVertex": "position 是逐项参数（D），和 objects 一起做",
-            "mesh.addEdge": "indices 逐物体对应",
-            "mesh.addFace": "同上",
-            "mesh.loopCut": "逐物体环切",
-            "mesh.merge": "逐物体合并顶点",
-            "mesh.recalcNormals": "逐物体重算法线",
-            "mesh.subdivide": "逐物体细分",
-            "modifier.apply": "逐物体应用修改器",
-            "modifier.move": "逐物体调修改器顺序",
-            "modifier.remove": "逐物体删修改器",
-            "modifier.set": "逐物体改修改器参数",
-            "anim.clear": "逐物体清动画",
-            "anim.interpolation": "逐物体改插值",
-            "anim.key": "逐物体打关键帧（frame 可逐项）",
-            "anim.keyLocation": "同上",
-            "anim.keyRotation": "同上",
-            "anim.keyScale": "同上",
-            "material.assign": "一对多广播：物体一批、材质一个",
-        },
-    },
-}
+#: B 类的子批次。0.4.23 起**空了** —— 141 个词里已经没有一个只收单个物体。
+#: 留着这个壳是因为文档里有一块生成区、审计里有一条 --check：
+#: 将来若有新词按老样子只收一个物体，分类会退回 B，这里就该重新登记。
+B_SPLIT: dict[str, dict[str, str]] = {}
 
 
 def b_split_markdown(ops, words) -> str:
     """B 类三个子批次的清单（文档里那张分发表）。"""
     lines = []
+    if not B_SPLIT:
+        return ("B 类已清空：141 个词全部收批完成（一个也吃、一批也吃）。\n"
+                "新词若只收单个物体，`--check` 会把它重新判成 B，再回这里登记。\n")
     for group, payload in B_SPLIT.items():
         rows = payload["ops"]
         lines.append(f"**{group}（{len(rows)} 个）** —— {payload['理由']}")
@@ -299,7 +298,11 @@ def main() -> int:
                     print("✗ " + line)
                 return 1
             total = sum(len(payload["ops"]) for payload in B_SPLIT.values())
-            print(f"✓ B 类剩下的 {total} 个词全部归到子批次，无重复无遗漏")
+            a_count = sum(1 for op in ops if category_of(op)[0] == "A")
+            if B_SPLIT:
+                print(f"✓ B 类剩下的 {total} 个词全部归到子批次，无重复无遗漏")
+            else:
+                print(f"✓ B 类 0 个：{a_count} 个词已是批量（一个也吃、一批也吃）")
         return 0
 
     table = render_markdown(ops, words)

@@ -44,6 +44,22 @@ def anim_frame(frame):
     return {"frame": int(sc.frame_current)}
 
 
+def _key_batch(objects, frame, attr, values, is_angle=False):
+    """一批物体各打各的关键帧 —— 帧号与值都能逐物体给（R2 / R3）。"""
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    frames = [int(_bl.per_scalar(frame, n, i)) for i in range(n)]
+    rows = [_bl.per_object(values, n, i) for i in range(n)]
+    for row in rows:                     # R8：全部先验坐标，再动手
+        if (not isinstance(row, (list, tuple)) or len(row) != 3
+                or not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                           for c in row)):
+            raise OpError("bad_type", op=f"anim.key{attr}", param="value",
+                          expect="三维数值", got=str(row))
+    return _bl.shaped(objects, [_key(ob, f, attr, row, is_angle)
+                                for ob, f, row in zip(obs, frames, rows)])
+
+
 def _key(ob, f, attr, val, is_angle=False):
     setattr(ob, attr, tuple(math.radians(a) for a in val) if is_angle else tuple(val))
     ob.keyframe_insert(data_path=attr, frame=f)
@@ -51,49 +67,66 @@ def _key(ob, f, attr, val, is_angle=False):
 
 
 @op("anim.keyLocation",
-    args=(A("object", "object", "物体"), A("frame", "int", "第几帧"),
-          A("location", "vec3", "这一帧在哪 [x y z]")),
-    opts=(), returns="dict", doc="记录一个位置关键帧",
-    examples=("关键帧位置 球 12 [0 0 4]",))
-def anim_key_location(object, frame, location):  # noqa: A002
-    return _key(_bl.resolve_object(object), int(frame), "location", location)
+    args=(A("objects", "objects", "物体，一个或一批"), A("frame", "any", "第几帧；一批物体时可以逐个给"),
+          A("location", "any", "这一帧在哪 [x y z]；可以逐个给")),
+    opts=(), returns="any", doc="记录一个位置关键帧",
+    examples=("关键帧位置 球 12 [0 0 4]",
+              '关键帧位置 (找物体 "球_*") 12 [[0 0 1] [0 0 2]]'))
+def anim_key_location(objects, frame, location):
+    return _key_batch(objects, frame, "location", location)
 
 
 @op("anim.keyRotation",
-    args=(A("object", "object", "物体"), A("frame", "int", "第几帧"),
-          A("rotation", "vec3", "这一帧的角度 [x y z]")),
-    opts=(), returns="dict", doc="记录一个旋转关键帧（角度制）",
-    examples=("关键帧旋转 风车 24 [0 0 360]",))
-def anim_key_rotation(object, frame, rotation):  # noqa: A002
-    return _key(_bl.resolve_object(object), int(frame), "rotation_euler", rotation, True)
+    args=(A("objects", "objects", "物体，一个或一批"), A("frame", "any", "第几帧；一批物体时可以逐个给"),
+          A("rotation", "any", "这一帧的角度 [x y z]；可以逐个给")),
+    opts=(), returns="any", doc="记录一个旋转关键帧（角度制）",
+    examples=("关键帧旋转 风车 24 [0 0 360]",
+              '关键帧旋转 (找物体 "叶_*") 24 [[0 0 90] [0 0 180]]'))
+def anim_key_rotation(objects, frame, rotation):
+    return _key_batch(objects, frame, "rotation_euler", rotation, True)
 
 
 @op("anim.keyScale",
-    args=(A("object", "object", "物体"), A("frame", "int", "第几帧"),
-          A("scale", "vec3", "这一帧的缩放 [x y z]")),
-    opts=(), returns="dict", doc="记录一个缩放关键帧")
-def anim_key_scale(object, frame, scale):  # noqa: A002
-    return _key(_bl.resolve_object(object), int(frame), "scale", scale)
+    args=(A("objects", "objects", "物体，一个或一批"), A("frame", "any", "第几帧；一批物体时可以逐个给"),
+          A("scale", "any", "这一帧的缩放 [x y z]；可以逐个给")),
+    opts=(), returns="any", doc="记录一个缩放关键帧",
+    examples=("关键帧缩放 球 30 [1 1 1]",
+              '关键帧缩放 (找物体 "球_*") 30 [1 1 1]'))
+def anim_key_scale(objects, frame, scale):
+    return _key_batch(objects, frame, "scale", scale)
 
 
 @op("anim.key",
-    args=(A("object", "object", "物体"), A("frame", "int", "第几帧"),
+    args=(A("objects", "objects", "物体，一个或一批"), A("frame", "any", "第几帧；可以逐个给"),
           A("path", "string", '属性名，如 "hide_viewport"'),
           A("value", "any", "该帧的值", nullable=True)),
-    opts=(), returns="dict",
+    opts=(), returns="any",
     doc="给任意一个 Blender 属性打关键帧（高级用法）",
-    examples=('关键帧 灯 10 "hide_viewport" true',))
-def anim_key_any(object, frame, path, value=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    f = int(frame)
-    if value is not None:
-        try:
-            setattr(ob, path, value)
-        except Exception as exc:  # noqa: BLE001
-            raise OpError("bad_type", op="anim.key", param="path",
-                          expect="a writable property", got=str(exc)) from exc
-    ob.keyframe_insert(data_path=path, frame=f)
-    return dict(_bl.obj_info(ob, with_mesh=False), frame=f, keyed=[path])
+    examples=('关键帧 灯 10 "hide_viewport" true',
+              '关键帧 (找物体 "灯_*") 10 "hide_viewport" true'))
+def anim_key_any(objects, frame, path, value=None):
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    frames = [int(_bl.per_scalar(frame, n, i)) for i in range(n)]
+    if value is not None:                # R8：先确认每个物体都写得进这个属性
+        for ob in obs:
+            try:
+                getattr(ob, path)
+            except Exception as exc:  # noqa: BLE001
+                raise OpError("bad_type", op="anim.key", param="path",
+                              expect="a writable property", got=str(exc)) from exc
+
+    def one(ob, f):
+        if value is not None:
+            try:
+                setattr(ob, path, value)
+            except Exception as exc:  # noqa: BLE001
+                raise OpError("bad_type", op="anim.key", param="path",
+                              expect="a writable property", got=str(exc)) from exc
+        ob.keyframe_insert(data_path=path, frame=f)
+        return dict(_bl.obj_info(ob, with_mesh=False), frame=f, keyed=[path])
+
+    return _bl.shaped(objects, [one(ob, f) for ob, f in zip(obs, frames)])
 
 
 def _visibility_value(value):
@@ -182,25 +215,30 @@ def anim_keys(objects):
     return _bl.stream_out(objects, one)
 
 
-@op("anim.clear", args=(A("object", "object", "物体"),),
+@op("anim.clear",
+    args=(A("objects", "objects", "物体，一个或一批"),),
     opts=(O("path", "string", None, "只清除某条数据路径"),),
-    returns="dict", doc="清除物体的动画数据")
-def anim_clear(object, path=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    bags = _bl.action_channelbags(ob)
-    if not bags:
-        return {"object": ob.name, "cleared": 0}
-    if path is None:
-        n = sum(len(b.fcurves) for b in bags)
-        ob.animation_data_clear()
-        return {"object": ob.name, "cleared": n}
-    removed = 0
-    for bag in bags:
-        for fc in list(bag.fcurves):
-            if fc.data_path == path:
-                bag.fcurves.remove(fc)
-                removed += 1
-    return {"object": ob.name, "cleared": removed}
+    returns="any", doc="清除物体的动画数据；一批物体各清各的",
+    examples=("清除动画 球",
+              '清除动画 (找物体 "球_*")'))
+def anim_clear(objects, path=None):
+    def one(ob):
+        bags = _bl.action_channelbags(ob)
+        if not bags:
+            return {"object": ob.name, "cleared": 0}
+        if path is None:
+            n = sum(len(b.fcurves) for b in bags)
+            ob.animation_data_clear()
+            return {"object": ob.name, "cleared": n}
+        removed = 0
+        for bag in bags:
+            for fc in list(bag.fcurves):
+                if fc.data_path == path:
+                    bag.fcurves.remove(fc)
+                    removed += 1
+        return {"object": ob.name, "cleared": removed}
+
+    return _bl.fan_out(objects, one)
 
 
 @op("anim.marker", args=(A("name", "string", "标记名"), A("frame", "int", "帧号")),
@@ -217,23 +255,29 @@ def anim_marker(name, frame):
     return {"name": mk.name, "frame": int(mk.frame)}
 
 
-@op("anim.interpolation", args=(A("object", "object", "物体"),
-                                A("type", "string",
-                                  "Blender 关键帧插值枚举；当前版本的完整标识符见下方可用值",
-                                  choices=KEYFRAME_INTERPOLATIONS)),
+@op("anim.interpolation",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("type", "string",
+            "Blender 关键帧插值枚举；当前版本的完整标识符见下方可用值",
+            choices=KEYFRAME_INTERPOLATIONS)),
     opts=(O("path", "string", None, "只作用于某条数据路径"),),
-    returns="dict", doc="统一设置关键帧插值方式")
-def anim_interpolation(object, type, path=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    fcurves = _bl.action_fcurves(ob)
-    if not fcurves:
-        return {"object": ob.name, "changed": 0}
+    returns="any", doc="统一设置关键帧插值方式",
+    examples=('插值方式 球 "LINEAR"',
+              '插值方式 (找物体 "球_*") "BEZIER"'))
+def anim_interpolation(objects, type, path=None):  # noqa: A002
     mode = str(type).upper()
-    n = 0
-    for fc in fcurves:
-        if path and fc.data_path != path:
-            continue
-        for kp in fc.keyframe_points:
-            kp.interpolation = mode
-            n += 1
-    return {"object": ob.name, "interpolation": mode, "changed": n}
+
+    def one(ob):
+        fcurves = _bl.action_fcurves(ob)
+        if not fcurves:
+            return {"object": ob.name, "changed": 0}
+        n = 0
+        for fc in fcurves:
+            if path and fc.data_path != path:
+                continue
+            for kp in fc.keyframe_points:
+                kp.interpolation = mode
+                n += 1
+        return {"object": ob.name, "interpolation": mode, "changed": n}
+
+    return _bl.fan_out(objects, one)

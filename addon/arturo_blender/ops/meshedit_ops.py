@@ -1069,20 +1069,30 @@ def mesh_inset(objects, thickness, keepSelection=True):  # noqa: N803
     return _bl.fan_out(objects, one)
 
 
-@op("mesh.subdivide", args=(A("object", "object", "物体"), A("cuts", "int", "切几刀（1-4）")),
+@op("mesh.subdivide",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("cuts", "any", "切几刀（1-4）；一批物体时可以逐个给")),
     opts=(O("all", "bool", False, "细分整个网格，而不只是选中的面"),),
-    returns="dict", doc="细分：把选中的面切得更细",
-    examples=("细分 板 1",))
-def mesh_subdivide(object, cuts, all=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    sel = list(range(len(faces))) if all else _bl.get_selection(ob, "faces")
-    prov: dict = {}
-    verts, faces, newsel = mk.subdivide_faces(verts, faces, sel, int(cuts), prov=prov)
-    _bl.write_mesh(ob, verts, [], faces, prov=prov)
-    _bl.set_selection(ob.name, "faces", newsel)
-    _bl.sync_selection_flags(ob)
-    return _bl.obj_info(ob)
+    returns="any", doc="细分：把选中的面切得更细",
+    examples=("细分 板 1",
+              '细分 (找物体 "板_*") [1 2]'))
+def mesh_subdivide(objects, cuts, all=False):  # noqa: A002
+    """每个物体切自己的刀数，选自己的面。"""
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    counts = [int(_bl.per_scalar(cuts, n, i)) for i in range(n)]
+
+    def one(ob, count):
+        verts, edges, faces = _bl.read_mesh(ob)
+        sel = list(range(len(faces))) if all else _bl.get_selection(ob, "faces")
+        prov: dict = {}
+        verts, faces, newsel = mk.subdivide_faces(verts, faces, sel, count, prov=prov)
+        _bl.write_mesh(ob, verts, [], faces, prov=prov)
+        _bl.set_selection(ob.name, "faces", newsel)
+        _bl.sync_selection_flags(ob)
+        return _bl.obj_info(ob)
+
+    return _bl.shaped(objects, [one(ob, c) for ob, c in zip(obs, counts)])
 
 
 @op("mesh.delete", args=(A("objects", "objects", "物体或物体集"),),
@@ -1123,56 +1133,103 @@ def mesh_delete(objects, verts=False, edges=False, faces=False, elements=False,
     return _bl.fan_out(objects, one)
 
 
-@op("mesh.merge", args=(A("object", "object", "物体"),),
-    opts=(O("distance", "number", 0.0001, "合并距离阈值"),),
-    returns="dict", doc="按距离合并重复顶点")
-def mesh_merge(object, distance=0.0001):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    verts, faces, removed = mk.merge_by_distance(verts, faces, float(distance))
-    _bl.write_mesh(ob, verts, [], faces)
-    _bl.set_selection(ob.name, "verts", [])
-    return dict(_bl.obj_info(ob), removed=removed)
+@op("mesh.merge",
+    args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=(O("distance", "any", 0.0001, "合并距离阈值；一批物体时可以逐个给"),),
+    returns="any", doc="按距离合并重复顶点")
+def mesh_merge(objects, distance=0.0001):
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    thresholds = [float(_bl.per_scalar(distance, n, i)) for i in range(n)]
+
+    def one(ob, threshold):
+        verts, edges, faces = _bl.read_mesh(ob)
+        verts, faces, removed = mk.merge_by_distance(verts, faces, threshold)
+        _bl.write_mesh(ob, verts, [], faces)
+        _bl.set_selection(ob.name, "verts", [])
+        return dict(_bl.obj_info(ob), removed=removed)
+
+    return _bl.shaped(objects, [one(ob, t) for ob, t in zip(obs, thresholds)])
 
 
 # ----------------------------------------------------------- 逐元素精细操作
 
-@op("mesh.addVertex", args=(A("object", "object", "物体"), A("position", "vec3", "坐标")),
-    opts=(), returns="dict", doc="添加一个顶点，返回它的索引")
-def mesh_add_vertex(object, position):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    verts.append([float(c) for c in position])
-    _bl.write_mesh(ob, verts, edges, faces)
-    return {"name": ob.name, "index": len(verts) - 1, "verts": len(verts)}
+@op("mesh.addVertex",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("position", "any", "坐标；一批物体时可以逐个给")),
+    opts=(), returns="any", doc="添加一个顶点，返回它的索引",
+    examples=("添加顶点 板 [1 1 0]",
+              '添加顶点 (找物体 "板_*") [[1 1 0] [2 2 0]]'))
+def mesh_add_vertex(objects, position):
+    """一批物体各加各的点；坐标给一套就广播（R2），给一套列表就逐个（R3）。"""
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    points = [_bl.per_object(position, n, i) for i in range(n)]
+    for ref in points:                      # R8：先把坐标都验一遍，再动手
+        _vec3(ref, op_id="mesh.addVertex", param="position")
+
+    def one(ob, p):
+        verts, edges, faces = _bl.read_mesh(ob)
+        verts.append([float(c) for c in p])
+        _bl.write_mesh(ob, verts, edges, faces)
+        return {"name": ob.name, "index": len(verts) - 1, "verts": len(verts)}
+
+    return _bl.shaped(objects, [one(ob, p) for ob, p in zip(obs, points)])
 
 
-@op("mesh.addEdge", args=(A("object", "object", "物体"), A("indices", "block", "两个顶点索引")),
-    opts=(), returns="dict", doc="在两点之间连一条边")
-def mesh_add_edge(object, indices):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    if len(indices) != 2:
-        raise OpError("bad_type", op="mesh.addEdge", param="indices",
-                      expect="2 indices", got=f"{len(indices)}")
-    e = tuple(_bl.clamp_index(int(i), len(verts)) for i in indices)
-    edges.append(e)
-    _bl.write_mesh(ob, verts, edges, faces)
-    return {"name": ob.name, "edge": list(e), "edges": len(edges)}
+@op("mesh.addEdge",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("indices", "any", "两个顶点索引；一批物体时可以逐个给")),
+    opts=(), returns="any", doc="在两点之间连一条边",
+    examples=("添加边 板 [0 1]",
+              '添加边 (找物体 "板_*") [[0 1] [2 3]]'))
+def mesh_add_edge(objects, indices):
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    pairs = [_bl.per_object(indices, n, i) for i in range(n)]
+    plan = []
+    for ob, ref in zip(obs, pairs):          # R8：长度、编号全部先验完
+        if not isinstance(ref, (list, tuple)) or len(ref) != 2:
+            raise OpError("bad_type", op="mesh.addEdge", param="indices",
+                          expect="2 indices", got=f"{len(ref) if isinstance(ref, (list, tuple)) else ref}")
+        verts = _bl.read_mesh(ob)[0]
+        plan.append((ob, tuple(_bl.clamp_index(int(i), len(verts)) for i in ref)))
+
+    def one(ob, e):
+        verts, edges, faces = _bl.read_mesh(ob)
+        edges.append(e)
+        _bl.write_mesh(ob, verts, edges, faces)
+        return {"name": ob.name, "edge": list(e), "edges": len(edges)}
+
+    return _bl.shaped(objects, [one(ob, e) for ob, e in plan])
 
 
-@op("mesh.addFace", args=(A("object", "object", "物体"), A("indices", "block", "顶点索引表")),
-    opts=(), returns="dict", doc="用已有顶点构造一个面")
-def mesh_add_face(object, indices):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    if len(indices) < 3:
-        raise OpError("bad_type", op="mesh.addFace", param="indices",
-                      expect=">=3 indices", got=f"{len(indices)}")
-    f = tuple(_bl.clamp_index(int(i), len(verts)) for i in indices)
-    faces.append(f)
-    _bl.write_mesh(ob, verts, [], faces)
-    return {"name": ob.name, "index": len(faces) - 1, "faces": len(faces)}
+@op("mesh.addFace",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("indices", "any", "顶点索引表；一批物体时可以逐个给")),
+    opts=(), returns="any", doc="用已有顶点构造一个面",
+    examples=("添加面 板 [0 1 2 3]",
+              '添加面 (找物体 "板_*") [[0 1 2] [0 1 2 3]]'))
+def mesh_add_face(objects, indices):
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    rows = [_bl.per_object(indices, n, i) for i in range(n)]
+    plan = []
+    for ob, ref in zip(obs, rows):
+        if not isinstance(ref, (list, tuple)) or len(ref) < 3:
+            raise OpError("bad_type", op="mesh.addFace", param="indices",
+                          expect=">=3 indices",
+                          got=f"{len(ref) if isinstance(ref, (list, tuple)) else ref}")
+        verts = _bl.read_mesh(ob)[0]
+        plan.append((ob, tuple(_bl.clamp_index(int(i), len(verts)) for i in ref)))
+
+    def one(ob, f):
+        verts, edges, faces = _bl.read_mesh(ob)
+        faces.append(f)
+        _bl.write_mesh(ob, verts, [], faces)
+        return {"name": ob.name, "index": len(faces) - 1, "faces": len(faces)}
+
+    return _bl.shaped(objects, [one(ob, f) for ob, f in plan])
 
 
 # 网格修改一律交出**物体**，让流继续往下走：
@@ -1426,80 +1483,91 @@ def _linked_selection(ob):
 
 # ------------------------------------------------------------- 整块网格
 @op("mesh.loopCut",
-    args=(A("object", "object", "要环切的物体"),),
-    opts=(O("cuts", "int", 1, "插入几圈（1-64），默认一圈"),),
-    returns="dict",
+    args=(A("objects", "objects", "要环切的物体，一个或一批"),),
+    opts=(O("cuts", "any", 1, "插入几圈（1-64），默认一圈；一批物体时可以逐个给"),),
+    returns="any",
     doc="环切：从唯一选中的种子边沿四边面拓扑走边环并插入等距边环；不是平面切割",
     examples=('按编号选.边 机身 [12] | 环切 机身',
-              '按编号选.边 机身 [12] | 环切.次数: 3 机身'))
-def mesh_loop_cut(object, cuts=1):  # noqa: A002
+              '按编号选.边 机身 [12] | 环切.次数: 3 机身',
+              '按编号选.边 (找物体 "机_*") [[12] [3]] | 环切 (找物体 "机_*")'))
+def mesh_loop_cut(objects, cuts=1):
     """真环切：遍历种子边所在的 quad edge ring，再由 BMesh 插入边环。
 
-    必须先选中恰好一条边。遍历在边界或非四边面处停止；三角面上的种子边
-    不会被误当成环切。几何由 Blender ``subdivide_edgering`` 修改，不是
-    「切割」的平面求交。
+    种子边取**各物体自己的**选区（R9）—— 一批物体各选各的边，互不串味。
+    批量时先把每一件的刀数与种子边都验完（R8），再逐件动拓扑：
+    环切会改索引，半路失败会让后面的物体对着已经变过的场景报错。
     """
-    ob = _bl.resolve_object(object)
-    count = int(cuts)
-    if not 1 <= count <= 64:
-        raise OpError("bad_type", op="mesh.loopCut", param="cuts",
-                      expect="1..64", got=str(cuts))
+    obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    counts = []
+    for i in range(n):
+        count = int(_bl.per_scalar(cuts, n, i))
+        if not 1 <= count <= 64:
+            raise OpError("bad_type", op="mesh.loopCut", param="cuts",
+                          expect="1..64", got=str(count))
+        counts.append(count)
 
-    selected = _bl.get_selection(ob, "edges", required=False)
-    if not selected:
-        raise OpError("no_selection", name=ob.name)
-    if len(selected) != 1:
-        raise OpError("bad_type", op="mesh.loopCut", param="edges",
-                      expect="恰好一条种子边", got=f"{len(selected)} 条")
-
-    _verts, edges, faces = _bl.read_mesh(ob)
-    seed = _bl.clamp_index(int(selected[0]), len(edges))
-    try:
-        ring_indices = mk.edge_ring(edges, faces, seed)
-    except ValueError as exc:
-        raise OpError("blender_error", detail=f"{ob.name} 无法环切：{exc}") from exc
+    plan = []
+    for ob in obs:
+        selected = _bl.get_selection(ob, "edges", required=False)
+        if not selected:
+            raise OpError("no_selection", name=ob.name)
+        if len(selected) != 1:
+            raise OpError("bad_type", op="mesh.loopCut", param="edges",
+                          expect="恰好一条种子边", got=f"{len(selected)} 条")
+        _verts, edges, faces = _bl.read_mesh(ob)
+        seed = _bl.clamp_index(int(selected[0]), len(edges))
+        try:
+            ring_indices = mk.edge_ring(edges, faces, seed)
+        except ValueError as exc:
+            raise OpError("blender_error", detail=f"{ob.name} 无法环切：{exc}") from exc
+        plan.append((ob, edges, ring_indices))
 
     try:
         import bmesh  # noqa: PLC0415
     except ImportError as exc:  # pragma: no cover - only Blender ships bmesh
         raise OpError("blender_error", detail="环切需要 Blender 的 BMesh") from exc
 
-    me = _bl.mesh_of(ob)
-    before = (len(me.vertices), len(me.edges), len(me.polygons))
-    bm = bmesh.new()
-    try:
-        bm.from_mesh(me)
-        bm.verts.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
-        bm.verts.index_update()
-        by_vertices = {
-            tuple(sorted(int(v.index) for v in edge.verts)): edge
-            for edge in bm.edges
-        }
-        ring = []
-        for i in ring_indices:
-            key = tuple(sorted(int(v) for v in edges[i]))
-            edge = by_vertices.get(key)
-            if edge is None:
-                raise ValueError(f"Blender 网格里找不到边 {key}")
-            ring.append(edge)
-        bmesh.ops.subdivide_edgering(bm, edges=ring, cuts=count)
-        bm.to_mesh(me)
-        me.update()
-    except Exception as exc:  # noqa: BLE001
-        if isinstance(exc, OpError):
-            raise
-        raise OpError("blender_error", detail=f"{ob.name} 环切失败：{exc}") from exc
-    finally:
-        bm.free()
+    def one(ob, edges, ring_indices, count):
+        me = _bl.mesh_of(ob)
+        before = (len(me.vertices), len(me.edges), len(me.polygons))
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(me)
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.verts.index_update()
+            by_vertices = {
+                tuple(sorted(int(v.index) for v in edge.verts)): edge
+                for edge in bm.edges
+            }
+            ring = []
+            for i in ring_indices:
+                key = tuple(sorted(int(v) for v in edges[i]))
+                edge = by_vertices.get(key)
+                if edge is None:
+                    raise ValueError(f"Blender 网格里找不到边 {key}")
+                ring.append(edge)
+            bmesh.ops.subdivide_edgering(bm, edges=ring, cuts=count)
+            bm.to_mesh(me)
+            me.update()
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, OpError):
+                raise
+            raise OpError("blender_error", detail=f"{ob.name} 环切失败：{exc}") from exc
+        finally:
+            bm.free()
 
-    after = (len(me.vertices), len(me.edges), len(me.polygons))
-    # 原边索引在拓扑变更后不再可靠；显式清空插件侧选择，避免下游误用旧索引。
-    _bl.set_selection(ob.name, "edges", [])
-    _bl.sync_selection_flags(ob)
-    return dict(_bl.obj_info(ob), cuts=count, ringEdges=len(ring_indices),
-                addedVerts=after[0] - before[0], addedEdges=after[1] - before[1],
-                addedFaces=after[2] - before[2])
+        after = (len(me.vertices), len(me.edges), len(me.polygons))
+        # 原边索引在拓扑变更后不再可靠；显式清空插件侧选择，避免下游误用旧索引。
+        _bl.set_selection(ob.name, "edges", [])
+        _bl.sync_selection_flags(ob)
+        return dict(_bl.obj_info(ob), cuts=count, ringEdges=len(ring_indices),
+                    addedVerts=after[0] - before[0], addedEdges=after[1] - before[1],
+                    addedFaces=after[2] - before[2])
+
+    return _bl.shaped(objects, [one(ob, edges, ring, count)
+                                for (ob, edges, ring), count in zip(plan, counts)])
 
 
 @op("mesh.bisect",

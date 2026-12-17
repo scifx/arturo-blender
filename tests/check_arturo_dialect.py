@@ -44,9 +44,39 @@ RULES = [
     ("D6", re.compile(r"(?<![\w\u4e00-\u9fff.])[A-Za-z_][A-Za-z0-9_]*[ \t]+-\d"),
      "`f -1` 在原生里会被当成减法，静默丢输出（负数实参要加括号）",
      "写成 `f (-1)`；真要做减法就写 `f - 1`"),
+    # D7 只查「赋值左边」：`名字: 值` 里名字出现空格，就是两个词。
+    # Arturo 全靠空格切词，中文可以当名字，但名字本身不能断开 ——
+    # `点 们: 读取顶点 …` 会被读成「调用 点，参数是 们: 读取顶点 …」。
+    ("D7", re.compile(r"^[ \t]*([^\s:：、，。；\"()\[\]{}|.]+[ \t]+[^\s:：、，。；\"()\[\]{}|.]+)[ \t]*[:：](?=\s)"),
+     "变量名里不能有空格 —— Arturo 用空格切词，`甲 乙:` 是两个词不是一个名字",
+     "名字写成连着的：`甲乙: 值`（中文可以，空格不行）"),
 ]
 
 _STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def mask_dicts(line: str) -> str:
+    """把 `#[ … ]` 字典字面量整段抹成空格。
+
+    D7 只看「赋值左边」，而字典里 `#[宽: 1 高: 2]` 的 `1 高:` 长得跟
+    「名字带空格」一模一样。字面量里的键本来就不是变量，先抹掉再判。
+    """
+    out = list(line)
+    depth = 0
+    i = 0
+    while i < len(line) - 1:
+        if line[i] == "#" and line[i + 1] == "[":
+            depth += 1
+            i += 2
+            continue
+        if depth and line[i] == "[":
+            depth += 1
+        elif depth and line[i] == "]":
+            depth -= 1
+        if depth:
+            out[i] = " "
+        i += 1
+    return "".join(out)
 
 
 def strip_noise(line: str) -> str:
@@ -102,7 +132,7 @@ def walk():
 def scan_text(lines, first_line: int, where: str):
     hits = []
     for offset, raw in enumerate(lines):
-        code = strip_noise(raw)
+        code = mask_dicts(strip_noise(raw))
         for rid, pattern, why, fix in RULES:
             if pattern.search(code):
                 hits.append((where, first_line + offset, rid, raw.strip(), why, fix))
