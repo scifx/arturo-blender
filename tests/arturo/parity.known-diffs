@@ -1,0 +1,6 @@
+# 已知差异：pyart 与原生 Arturo 不一致、但已经查清原因并写进报告的条目。
+# 格式：用例名<TAB>结论。加之前请先读 docs/arturo-语法差异报告.md。
+14-implicit-param.art	=> 与 & 隐式参数在 0.10 已不支持：原生静默吐 &，pyart 报错。结论：两边都别用。
+18-try.art	try? 是 pyart 方言，原生只有 try。结论：仓库代码与文档一律用 try。
+26-ranges.art	对范围字面量取下标 1..3\0：原生不输出，pyart 输出整个范围。结论：先绑定变量再取下标。
+30-return-value.art	print f -1 在原生里被当成减法、静默丢输出；pyart 正常。结论：负数实参一律加括号。

@@ -1,0 +1,6 @@
+; [ ] 保留代码，@[ ] 求值
+a: [1 + 1]
+b: @[1 + 1]
+print a
+print b
+print size a

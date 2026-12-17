@@ -1,0 +1,8 @@
+xs: [3 1 2 1]
+print size xs
+print sort xs
+print unique xs
+print contains? xs 2
+print index xs 2
+print first xs
+print last xs

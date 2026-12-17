@@ -60,6 +60,9 @@ run "ensure 断言可靠性"          bash tests/arturo/ensure_parity.sh
 run "词表与文档一致性"           python3 tests/check_dup_keys.py
 run "签名与属性说明审计"         python3 tests/check_vocab_docs.py
 run "文档例子体检"               python3 tests/check_examples.py
+run "Arturo 方言自查"             python3 tests/check_arturo_dialect.py
+run "pyart 一致性（对基准）"      python3 tools/audit_pyart_parity.py
+run "批量矩阵与提案同步"          python3 tools/audit_batch.py --verify docs/提案-原语统一.md
 
 for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
   [ -z "$BIN" ] && continue

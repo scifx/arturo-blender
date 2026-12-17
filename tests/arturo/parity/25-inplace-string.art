@@ -1,0 +1,6 @@
+xs: [1 2]
+'xs ++ 3
+print xs
+s: "ab"
+'s ++ "c"
+print s

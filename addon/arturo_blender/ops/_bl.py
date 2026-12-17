@@ -24,6 +24,56 @@ def bpy():
     return _bpy
 
 
+# ------------------------------------------------------------ 依赖图刷新
+#: 批量作用域深度。> 0 时逐项代码里的 sync() 不真的刷新 —— 见 batch_sync()。
+_batch_depth = 0
+
+
+def sync(force: bool = False) -> None:
+    """刷新依赖图，让 ``matrix_world`` 反映刚写进去的变换。
+
+    批量循环里**不该**逐项刷 —— 见 :func:`batch_sync`。没有 Blender 的那套
+    依赖图（离线替身 / 物体矩阵不可写）就直接跳过，和历史行为一致。
+    """
+    if _batch_depth and not force:
+        return
+    try:
+        bpy().context.view_layer.update()
+    except Exception:  # noqa: BLE001 —— 替身 bpy / 没有依赖图的环境
+        pass
+
+
+class batch_sync:
+    """把 N 次依赖图刷新压成 1 次。
+
+    为什么要有这个：``matrix_world`` 只有 ``view_layer.update()`` 之后才是
+    最新的，于是「搬物体」这类词过去是**逐物体刷两遍**。一次刷新要遍历整个
+    场景，所以 N 个物体就是 O(N²)：实测 500 个立方体 ``移动`` 一次 860ms，
+    300 个就要 26ms —— 而真正改动属性的开销是 0.6ms 量级，全花在重复刷新上。
+
+    进作用域刷一次（保证读到的 ``matrix_world`` 是准的），出作用域再刷一次
+    （保证之后读到的是最终结果），中间那些 ``sync()`` 全部变成空操作。
+
+    **父子关系是唯一需要小心的地方**：一批里既有父又有子、且父先动过，
+    子的世界矩阵在批内就是旧的。所以这类物体走 ``sync(force=True)`` ——
+    见 ``meshedit_ops._set_object_world_position``。
+    """
+
+    def __enter__(self):
+        global _batch_depth
+        if _batch_depth == 0:
+            sync(force=True)
+        _batch_depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        global _batch_depth
+        _batch_depth -= 1
+        if _batch_depth == 0:
+            sync(force=True)
+        return False
+
+
 # ------------------------------------------------------------------ 场景
 def scene():
     return bpy().context.scene

@@ -1,0 +1,7 @@
+print [1 2 3]
+print @[1.5 2]
+print #[a: 1 b: "x"]
+print true
+print null
+print 1.0
+print 0.1 + 0.2

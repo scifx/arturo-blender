@@ -1,0 +1,3 @@
+xs: 1..10
+print select xs 'x -> 0 = x % 2
+print filter xs 'x -> 0 = x % 2

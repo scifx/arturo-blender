@@ -1,0 +1,43 @@
+# pyart 一致性基准：由原生 Arturo 跑出来，别手改。
+# 格式：用例名<TAB>ok|error<TAB>归一化输出
+01-arith-precedence.art	ok	14 11 14
+02-block-literal-vs-eval.art	ok	2 2 3
+03-negative-in-block.art	ok	0 -1 0 -1 4
+04-comparison.art	ok	true true true true
+05-division.art	ok	3 3.5 1
+06-string-concat.art	ok	ab n=3
+07-interpolation.art	ok	n=3 二倍=6 名字=3
+08-raw-string.art	ok	a \ b {c}»
+09-dictionary.art	ok	[a:1 b:[2 3]] 1 3 a b
+10-path-assign.art	ok	y [n:y]
+11-attr-order.art	ok	X | a= 1 | b= 2 null | a= 1 | b= 2
+12-function-typed.art	ok	6 5
+13-arrow-lambda.art	ok	10 2 4 6
+14-implicit-param.art	timeout	<timeout>
+15-map-block-form.art	ok	3 5 7
+16-if-ternary.art	ok	yes y unless ok
+17-switch.art	ok	
+18-try.art	error	══╡ Name Error ╞════════════════════════════════════════════════════ <script> ══ Cannot resolve requested value Identifier not found: try?
+19-logic-words.art	ok	true true true
+20-chinese-identifiers.art	ok	6 3 9 甲
+21-comments.art	ok	1
+22-render-template.art	ok	名字: 甲
+23-conversions.art	ok	1.5 7 1.25 :string
+24-collection-words.art	ok	4 1 1 2 3 3 1 2 true 2 3 1
+25-inplace-string.art	ok	1 2 3 abc
+26-ranges.art	error	
+27-print-shapes.art	ok	1 2 3 1.5 2 [a:1 b:x] true null 1.0 0.30000000000000004
+28-select-filter.art	ok	2 4 6 8 10 1 3 5 7 9
+29-nested-blocks.art	ok	2 12 4
+30-return-value.art	timeout	<timeout>
+31-destructure.art	ok	3
+32-while-loop.art	ok	0 1 2
+33-case-word.art	error	══╡ Value Error ╞═══════════════════════════════════════════════════ <script> ══ Not enough parameters Cannot perform: print Required: 1
+34-eval-parse.art	error	1 ══╡ Type Error ╞════════════════════════════════════════════════════ <script> ══ Erroneous type found Cannot call function: render template ◄ Wrong argument (at position 1): [ :block 2 :integer ] Expected: :string, :literal, :pathliteral
+35-multi-return.art	ok	3 6 3
+36-call-then-path.art	error	[a:3] ══╡ Name Error ╞════════════════════════════════════════════════════ <script> ══ Cannot resolve requested value Identifier not found: this
+37-print-vs-log.art	ok	a b 3 a
+38-dict-iteration.art	error	══╡ Index Error ╞═══════════════════════════════════════════════════ <script> ══ Cannot resolve requested index Key not found: k For value: [ :dictionary a : 1 :integer b : 2 :integer ]
+39-block-of-dicts.art	ok	1 2 1
+40-ternary-else.art	error	══╡ Value Error ╞═══════════════════════════════════════════════════ <script> ══ Not enough parameters Cannot perform: switch Required: 3
+41-lte-not-a-word.art	ok	1

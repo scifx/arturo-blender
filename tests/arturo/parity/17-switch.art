@@ -1,0 +1,5 @@
+x: 2
+switch x
+    [1][ print "one" ]
+    [2][ print "two" ]
+    [else][ print "other" ]
