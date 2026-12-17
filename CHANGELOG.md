@@ -5,6 +5,49 @@
 
 ---
 
+## [0.5.0] —— 拆掉替身 bpy：验收只认真机（2026-12-16）
+
+> 这一版砍掉的是**测试基础设施**，不改插件对外行为：注册词、语法、界面都没动。
+> 但它改的是「什么算通过」——从这个版本起，**没有真 Blender 就没有验收**。
+
+### 移除
+- **删掉 `tests/fakebpy/`（约 1600 行替身 bpy）与 `tests/run_offline.py`。**
+  替身只仿了插件用到的那部分 API，结果是 0.2.0 修掉的三个 bug 全部「替身全绿、
+  一上真机就炸」；后面每一轮「全绿」都得先问一句「这是替身的绿吗」。
+  假绿灯比没有测试更坏，这套东西整个不干了。
+- **没有替代品。** `pip install bpy`（PyPI 上目前 5.0.1，宿主是 5.3）只能在写代码时
+  给个提示，`tests/gate.sh` 不认它；`--offline` 这个能跑替身的开关一并删除。
+
+### 变化
+- **所有需要 bpy 的关卡一律进真 Blender**：词表体检、词表文档一致、签名审计、
+  文档例子、批量矩阵这五关以前靠替身在 `python3` 里跑，现在统一走
+  `"$BLENDER_BIN" -b --factory-startup --python-exit-code 3 --python tests/in_blender.py -- <脚本>`。
+- **新增 `tests/in_blender.py`**：`blender -b --python x.py` 不会替脚本收拾
+  `sys.argv`（`argv[0]` 是 blender 自己，带 argparse 的工具当场崩）。这个壳把
+  `--` 之后的参数重排回去，`run_name="__main__"` 原样执行。
+- **`tests/gate.sh` 重排为 18 关**：静态 4 关（网格内核 / 属性语义 / ensure /
+  方言自查）+ 真机 14 关。`--offline` 换成 `--static`（只跑那 4 关、末行明写
+  「这不是验收」）；缺 `BLENDER_BIN` 仍然是退出码 2、一关不跑；跑完写
+  `.testout-gate.json` 记下 `mode/blender/failed/when`，省得「这轮到底跑没跑真机」靠回忆。
+- 真机关卡统一切到 `--python-exit-code 3`：脚本抛异常时 Blender 不再假装成功退出 0。
+- **`tests/run_embedded.py` 去掉 `REAL` 分支与 09–13/17 的「替身跳过」**，
+  示例一个不落地真跑（运行时行为 68 项）。
+- `tests/run_blender.py` 的「和 run_offline 的区别」改成「这是唯一端到端」；
+  `ops/modifier_ops.py`、`ops/scene_ops.py` 里两处提到 fakebpy 的注释改成中性表述。
+
+### 文档与测试
+- CI：`quick` → `static`（`compileall` + `gate.sh --static`）；`blender` job 改为
+  一条 `bash tests/gate.sh`，一次跑完静态 4 + 真机 14。
+- README §6.2 / §6.3 重写（先准备真机，再跑门禁；`pip install bpy` 明确写成
+  「开发提示，不是验收」，PyPI 上只有 5.0.1，宿主是 5.3）；§2 目录表、§10 已知限制同步。
+- `docs/门禁.md` 按 18 关重写；`CONTRIBUTING.md` 的测试命令与第 6 条硬规矩改成
+  「只有真机算验收」；`docs/真机环境-如何准备.md`、`docs/矢量与矩阵.md`、
+  `tools/authoring/README.md` 里的替身说法同步。
+- **真机全量复核**：Blender 5.3.1 RC（hash `4b8eadc69428`）**18 关全绿** ——
+  网格内核 36 / 属性语义 / ensure 13 / 方言 55 文件 0 命中 / 词表体检 0 问题 2 提示 /
+  词表文档一致 / 签名审计 / 文档例子 250 / 批量矩阵 0 / 示例 99 / 词汇示例 142-142 /
+  逐操作 388 / 文档代码块 3 / 网格数据 28 / 运行时 68 / 安装卸载 52 / 变异 8-8 / 界面 19。
+
 ## [0.4.24] —— P2：逐项参数与创建词收批，A/B/D/F 全部落地（2026-12-16）
 
 ### 变化

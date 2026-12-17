@@ -815,8 +815,8 @@ def _boolean_choice(op_id, param, choices, default):
 def _boolean_solver_value(mod, requested):
     """将「快速」映射到当前 Blender 支持的快速求解器枚举。
 
-    旧版把该选项叫 ``FAST``；Blender 5.3 使用 ``FLOAT``。fakebpy 没有
-    RNA 枚举信息，沿用请求值即可。
+    旧版把该选项叫 ``FAST``；Blender 5.3 使用 ``FLOAT``。拿不到 RNA 枚举
+    （例如算子被别处代理）时沿用请求值即可。
     """
     try:
         supported = {item.identifier

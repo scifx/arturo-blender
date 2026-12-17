@@ -317,7 +317,7 @@ def _move_world(ob, offset):
         update()
 
     matrix = getattr(ob, "matrix_world", None)
-    # fakebpy 没有可写的世界矩阵；无父级的离线操作仍可直接改 location。
+    # 拿不到可写的世界矩阵时，无父级的物体仍可直接改 location。
     if matrix is None or not hasattr(matrix, "copy"):
         return _set_loc(ob, offset, True)
 

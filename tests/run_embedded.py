@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """运行时的行为关卡。
 
-`run_offline.py` / `run_blender.py` 保证「跑出来的东西是对的」，
+`run_blender.py` 保证「跑出来的东西是对的」，
 这一关保证的是另外半边：**跑的过程本身要听话**。
 
     1. 六个示例在嵌入式后端下都能跑完
@@ -12,8 +12,9 @@
     4. 脚本里的错误不会带崩宿主，并且翻译成人话
     5. 停过之后还能接着跑下一个脚本
 
-    python3 tests/run_embedded.py
     blender -b --factory-startup --python tests/run_embedded.py
+
+只认真机：没有替身 bpy 这条路了（替身会替真 bug 打掩护）。
 """
 from __future__ import annotations
 
@@ -23,12 +24,9 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
 sys.path.insert(0, os.path.join(ROOT, "addon"))
 
 import bpy  # type: ignore # noqa: E402
-
-REAL = not hasattr(bpy, "reset")
 
 from arturo_blender.core import embedded, vocab  # noqa: E402
 from arturo_blender.core.dispatch import DISPATCHER  # noqa: E402
@@ -50,10 +48,7 @@ def reset_scene() -> None:
     BUS.clear()
     _bl._SELECTION.clear()
     getattr(_bl, "_LAST_KIND", {}).clear()
-    if REAL:
-        bpy.ops.wm.read_factory_settings(use_empty=True)
-    else:
-        bpy.reset()
+    bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
 def pump_until(pred, limit: float) -> float:
@@ -68,7 +63,7 @@ def pump_until(pred, limit: float) -> float:
 
 def main() -> int:
     print("=" * 72)
-    print(f" 运行时行为关卡   （{'真机 Blender' if REAL else '替身 bpy'}）")
+    print(f" 运行时行为关卡   （真机 Blender {bpy.app.version_string}）")
     print("=" * 72)
 
     check("内置解释器随插件分发", embedded.available(), embedded.describe())
@@ -81,22 +76,9 @@ def main() -> int:
     # ---------------------------------------------------------- 1. 示例
     print("\n[示例]")
     ex_dir = os.path.join(ROOT, "examples")
-    # 这些示例需要真 Blender 的特性：09-12、16 要刚体解算；17 要 BMesh 拓扑遍历
-    # 和真实渲染。替身 bpy 不能模拟它们，离线时跳过，真机 Blender 照跑。
-    # 注意这个 runner 会**自动扫 examples 目录**，新加的示例需要按需加入名单。
-    needs_physics = ("09-", "10-", "11-", "12-", "16-")
-    needs_bmesh = ("13-",)
-    needs_bmesh_and_render = ("17-",)
+    # 一个都不跳过：刚体、BMesh、渲染在真机上都是真的。
+    # 注意这个 runner 会**自动扫 examples 目录**，新加的示例自动进这一关。
     for fname in sorted(f for f in os.listdir(ex_dir) if f.endswith(".art")):
-        if not REAL and fname.startswith(needs_physics):
-            print(f"  · 跳过 {fname}（替身 bpy 不算物理）")
-            continue
-        if not REAL and fname.startswith(needs_bmesh):
-            print(f"  · 跳过 {fname}（替身 bpy 不含 BMesh）")
-            continue
-        if not REAL and fname.startswith(needs_bmesh_and_render):
-            print(f"  · 跳过 {fname}（替身 bpy 不含 BMesh / 真实渲染）")
-            continue
         locale = "en" if ".en." in fname else "zh-Hans"
         reset_scene()
         with open(os.path.join(ex_dir, fname), encoding="utf-8") as fh:

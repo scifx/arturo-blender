@@ -208,8 +208,12 @@ def category_of(op) -> tuple[str, str]:
 
 
 def load_ops() -> list[dict]:
-    """从注册表读出 141 个 op（用替身 bpy，不需要 Blender）。"""
-    sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
+    """从注册表读出 141 个 op。
+
+    需要真正的 ``bpy``：在 Blender 里跑（``blender -b --python tools/audit_batch.py``），
+    或者装了 PyPI 的 ``bpy`` 包时直接在 python3 里跑。**没有替身这条路了** ——
+    替身会替真 bug 打掩护，门禁只认 Blender。
+    """
     sys.path.insert(0, os.path.join(ROOT, "addon"))
     import arturo_blender.ops  # noqa: F401  —— 导入即注册
     from arturo_blender.core.registry import REGISTRY

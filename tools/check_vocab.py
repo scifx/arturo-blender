@@ -22,7 +22,6 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
 sys.path.insert(0, os.path.join(ROOT, "addon"))
 
 from arturo_blender.core import vocab  # noqa: E402

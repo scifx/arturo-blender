@@ -20,7 +20,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "addon"))
-sys.path.insert(0, os.path.join(ROOT, "tests", "fakebpy"))
 
 from arturo_blender.core.events import HANDLER_MAP, VIRTUAL_EVENTS  # noqa: E402
 from arturo_blender.core.registry import REGISTRY  # noqa: E402
