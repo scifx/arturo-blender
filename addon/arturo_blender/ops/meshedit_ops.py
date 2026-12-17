@@ -463,18 +463,25 @@ def mesh_select_loop(object, indices, verts=False, edges=False, faces=False):  #
         label="环状选择", verts=verts, edges=edges, faces=faces)
 
 
-@op("mesh.selected", args=(A("object", "object", "物体"),),
-    opts=_LEVEL_FLAGS, returns="dict", doc="读取指定网格层级的当前选择；未指定时沿用上次的网格选择",
-    examples=())
-def mesh_selected(object, verts=False, edges=False, faces=False,
-                  elements=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    kind = _kind_from_flags("mesh.selected", ob, verts=verts, edges=edges,
-                            faces=faces, elements=elements, follow=True,
-                            default="faces", allowed=KINDS)
-    selected = _bl.get_selection(ob, kind, required=False)
-    return {"name": ob.name, "kind": kind, "count": len(selected),
-            "indices": selected}
+@op("mesh.selected", args=(A("objects", "objects", "物体，一个或一批"),),
+    opts=_LEVEL_FLAGS, returns="any",
+    doc="读取指定网格层级的当前选择（一个物体或一批）；未指定时沿用上次的网格选择",
+    examples=("当前选区.点 板",
+              "找物体 \"灯_*\" | 当前选区"),
+    )
+def mesh_selected(objects, verts=False, edges=False, faces=False,
+                  elements=False):
+    def one(ob):
+        kind = _kind_from_flags("mesh.selected", ob, verts=verts, edges=edges,
+                                faces=faces, elements=elements, follow=True,
+                                default="faces", allowed=KINDS)
+        selected = _bl.get_selection(ob, kind, required=False)
+        return {"name": ob.name, "kind": kind, "count": len(selected),
+                "indices": selected}
+
+    if isinstance(objects, (list, tuple)) and not objects:
+        return []
+    return _bl.fan_out(objects, one)
 
 
 def _selection_groups(ob, kind: str):
@@ -1212,39 +1219,57 @@ def _face_row(verts, faces, i: int, name: str = "") -> dict:
 
 
 @op("mesh.vertex",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "顶点编号；一个数、一串数，或 null = 全部", nullable=True)),
-    opts=(), returns="any", doc="读取顶点：坐标和法线",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("index", "any", "顶点编号；一个数、一串数、逐物体一串，或 null = 全部",
+            nullable=True)),
+    opts=(), returns="any", doc="读取顶点：坐标和法线（一个物体或者一批）",
     examples=("读取顶点 板 0",
               "读取顶点 板 [0 1 2]",
-              "全部点: 读取顶点 板 null"))
-def mesh_vertex(object, index):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, _edges, faces = _bl.read_mesh(ob)
-    idx, single = _bl.indices(index, len(verts))
-    # 只问坐标就别算法线：算法线要扫一遍全部面，几十万面的网格上
-    # 这一步比取坐标本身贵得多。
-    norms = mk.vertex_normals(verts, faces)
-    # 每行都带着物体名。读出来的点不是断头路 —— 想接着改物体，
-    # 直接 `读取顶点 … | 倒角 …` 就行（同名的多行会被收敛成一个物体）。
-    rows = [{"object": ob.name, "index": i,
-             "position": [round(c, 6) for c in verts[i]],
-             "normal": [round(c, 6) for c in norms[i]]} for i in idx]
-    return _bl.shape_result(rows, single)
+              "全部点: 读取顶点 板 null",
+              "找物体 \"灯_*\" | 读取顶点 null"))
+def mesh_vertex(objects, index):
+    """读一批物体的点：全部行**平铺**成一个流，每行带 `物体` 字段（R6）。
+
+    `编号` 可以逐物体给：`读取顶点 灯们 @[[0 1] [3]]`；只给一套就广播给所有物体。
+    """
+    obs = _bl.read_objects(objects)
+
+    def one(ob, pick):
+        verts, _edges, faces = _bl.read_mesh(ob)
+        idx, single = _bl.indices(pick, len(verts))
+        # 只问坐标就别算法线：算法线要扫一遍全部面，几十万面的网格上
+        # 这一步比取坐标本身贵得多。
+        norms = mk.vertex_normals(verts, faces)
+        # 每行都带着物体名。读出来的点不是断头路 —— 想接着改物体，
+        # 直接 `读取顶点 … | 倒角 …` 就行（同名的多行会被收敛成一个物体）。
+        rows = [{"object": ob.name, "index": i,
+                 "position": [round(c, 6) for c in verts[i]],
+                 "normal": [round(c, 6) for c in norms[i]]} for i in idx]
+        return rows, single
+
+    return _bl.stream_out(
+        objects, lambda ob, at: one(ob, _bl.per_object(index, len(obs), at)))
 
 
 @op("mesh.edge",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "边编号；一个数、一串数，或 null = 全部", nullable=True)),
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("index", "any", "边编号；一个数、一串数、逐物体一串，或 null = 全部",
+            nullable=True)),
     opts=(), returns="any",
-    doc="读取边：两个端点、中点、长度、法线（两端点法线的平均）",
+    doc="读取边：两个端点、中点、长度、法线（两端点法线的平均），一个或一批物体",
     examples=("读取边 板 0",
               "读取边 板 [0 1 2]",
-              "全部边: 读取边 板 null"))
-def mesh_edge(object, index):  # noqa: A002
-    ob = _bl.resolve_object(object)
+              "全部边: 读取边 板 null",
+              "找物体 \"灯_*\" | 读取边 null"))
+def mesh_edge(objects, index):
+    obs = _bl.read_objects(objects)
+    return _bl.stream_out(
+        objects, lambda ob, at: _edge_rows(ob, _bl.per_object(index, len(obs), at)))
+
+
+def _edge_rows(ob, pick):
     verts, edges, faces = _bl.read_mesh(ob)
-    idx, single = _bl.indices(index, len(edges))
+    idx, single = _bl.indices(pick, len(edges))
     # 边自己没有法线。拿它两个端点的法线一平均，方向上够用，
     # 也跟 Blender 在边模式下显示的朝向一致。只问长度／中点时不必算。
     norms = mk.vertex_normals(verts, faces)
@@ -1257,22 +1282,28 @@ def mesh_edge(object, index):  # noqa: A002
                      "normal": [round(c, 6) for c in mk.normalize(
                          [(norms[e[0]][j] + norms[e[1]][j]) * 0.5
                           for j in range(3)])]})
-    return _bl.shape_result(rows, single)
+    return rows, single
 
 
 @op("mesh.face",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "面编号；一个数、一串数，或 null = 全部", nullable=True)),
-    opts=(), returns="any", doc="读取面：顶点、法线、中心、面积",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("index", "any", "面编号；一个数、一串数、逐物体一串，或 null = 全部",
+            nullable=True)),
+    opts=(), returns="any", doc="读取面：顶点、法线、中心、面积（一个物体或一批）",
     examples=("读取面 板 0",
               "读取面 板 [0 1 2]",
-              "全部面: 读取面 板 null"))
-def mesh_face(object, index):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, _edges, faces = _bl.read_mesh(ob)
-    idx, single = _bl.indices(index, len(faces))
-    rows = [_face_row(verts, faces, i, ob.name) for i in idx]
-    return _bl.shape_result(rows, single)
+              "全部面: 读取面 板 null",
+              "找物体 \"灯_*\" | 读取面 null"))
+def mesh_face(objects, index):
+    obs = _bl.read_objects(objects)
+
+    def one(ob, pick):
+        verts, _edges, faces = _bl.read_mesh(ob)
+        idx, single = _bl.indices(pick, len(faces))
+        return [_face_row(verts, faces, i, ob.name) for i in idx], single
+
+    return _bl.stream_out(
+        objects, lambda ob, at: one(ob, _bl.per_object(index, len(obs), at)))
 
 
 @op("mesh.selectByArea", args=(A("object", "object", "物体"),),

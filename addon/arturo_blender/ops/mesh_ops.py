@@ -218,41 +218,52 @@ def mesh_loft(sections, location, caps=True, **kw):
     return _build("Loft", verts, [], faces, kw, location)
 
 
-@op("mesh.data", args=(A("object", "object", "物体"),),
+@op("mesh.data", args=(A("objects", "objects", "物体，一个或一批"),),
     opts=(O("normals", "bool", False,
             "连法线一起给：点法线和面法线各一张表"),),
-    returns="dict", doc="读回网格的点 / 边 / 面原始数据",
+    returns="any", doc="读回网格的点 / 边 / 面原始数据（一个物体或一批）",
     examples=("读取网格 板",
-              "读取网格.法线 板"))
-def mesh_data(object, normals=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    out = {"name": ob.name,
-           "verts": [[round(c, 6) for c in v] for v in verts],
-           "edges": [list(e) for e in edges],
-           "faces": [list(f) for f in faces]}
-    # 法线要扫一遍全部面才算得出来，几十万面的网格上不便宜。
-    # 大多数调用只想要点和面，所以默认不算，要才给。
-    if normals:
-        out["vertNormals"] = [[round(c, 6) for c in n]
-                              for n in mk.vertex_normals(verts, faces)]
-        out["faceNormals"] = [[round(c, 6) for c in mk.face_normal(verts, f)]
-                              for f in faces]
-    return out
+              "读取网格.法线 板",
+              "找物体 \"灯_*\" | 读取网格"))
+def mesh_data(objects, normals=False):
+    def one(ob):
+        verts, edges, faces = _bl.read_mesh(ob)
+        out = {"name": ob.name,
+               "verts": [[round(c, 6) for c in v] for v in verts],
+               "edges": [list(e) for e in edges],
+               "faces": [list(f) for f in faces]}
+        # 法线要扫一遍全部面才算得出来，几十万面的网格上不便宜。
+        # 大多数调用只想要点和面，所以默认不算，要才给。
+        if normals:
+            out["vertNormals"] = [[round(c, 6) for c in n]
+                                  for n in mk.vertex_normals(verts, faces)]
+            out["faceNormals"] = [[round(c, 6) for c in mk.face_normal(verts, f)]
+                                  for f in faces]
+        return out
+
+    if isinstance(objects, (list, tuple)) and not objects:
+        return []
+    return _bl.fan_out(objects, one)
 
 
-@op("mesh.stats", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict", doc="网格统计：点 / 边 / 面数量、包围盒、总面积")
-def mesh_stats(object):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, edges, faces = _bl.read_mesh(ob)
-    lo, hi = mk.bbox(verts)
-    area = sum(mk.face_area(verts, f) for f in faces)
-    return {"name": ob.name, "verts": len(verts), "edges": len(edges),
-            "faces": len(faces), "min": [round(v, 6) for v in lo],
-            "max": [round(v, 6) for v in hi],
-            "size": [round(hi[i] - lo[i], 6) for i in range(3)],
-            "area": round(area, 6)}
+@op("mesh.stats", args=(A("objects", "objects", "物体，一个或一批"),), opts=(),
+    returns="any", doc="网格统计：点 / 边 / 面数量、包围盒、总面积（一个物体或一批）",
+    examples=("网格统计 板",
+              "找物体 \"灯_*\" | 网格统计"))
+def mesh_stats(objects):
+    def one(ob):
+        verts, edges, faces = _bl.read_mesh(ob)
+        lo, hi = mk.bbox(verts)
+        area = sum(mk.face_area(verts, f) for f in faces)
+        return {"name": ob.name, "verts": len(verts), "edges": len(edges),
+                "faces": len(faces), "min": [round(v, 6) for v in lo],
+                "max": [round(v, 6) for v in hi],
+                "size": [round(hi[i] - lo[i], 6) for i in range(3)],
+                "area": round(area, 6)}
+
+    if isinstance(objects, (list, tuple)) and not objects:
+        return []
+    return _bl.fan_out(objects, one)
 
 
 def _shade(object, smooth):  # noqa: A002
