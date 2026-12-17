@@ -400,6 +400,11 @@ def obj_info(ob, with_mesh: bool = True) -> dict:
             "kinematic": bool(getattr(rb, "kinematic", False)),
             "friction": round(float(getattr(rb, "friction", 0.5)), 6),
         }
+    # 粒子系统在 Blender 里只是一枚 PARTICLE_SYSTEM 修改器，光看修改器表分不出
+    # 「这是粒子」还是「这是一枚普通修改器」；补一个数字，`.粒子` 开没开也就能读回来。
+    psys = getattr(ob, "particle_systems", None)
+    if psys is not None and len(psys):
+        info["particles"] = len(psys)
     return info
 
 

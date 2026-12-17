@@ -119,6 +119,8 @@ def main() -> int:
         ("19-矢量与矩阵.art", "zh-Hans"),
         ("20-批量数学驱动网格.art", "zh-Hans"),
         ("21-断开口再封口.art", "zh-Hans"),
+        # 22 号要真的复制出带修改器 / 刚体的副本：这一关是唯一跑它的地方
+        ("22-复制与实例.art", "zh-Hans"),
     ]
 
     for name, locale in examples:
@@ -187,6 +189,37 @@ def verify(name: str) -> None:
                   slab.location.z > 0.5, f"z={slab.location.z:.3f}")
             check("21 · 两块网格都通过 Blender 自校验",
                   cube.data.validate() is False and slab.data.validate() is False)
+
+    if name.startswith("22"):
+        # 复制 / 实例 / 三个开关：场上一共四件东西，
+        # 「实例」与样件共用一份网格，「独立」与「空壳」各自一份。
+        src = d.objects.get("样件")
+        twin = d.objects.get("实例")
+        solo = d.objects.get("独立")
+        shell = d.objects.get("空壳")
+        check("22 · 四件东西都在场上：样件 / 独立 / 实例 / 空壳",
+              all(o is not None for o in (src, twin, solo, shell)),
+              f"{[o.name for o in d.objects]}")
+        if all(o is not None for o in (src, twin, solo, shell)):
+            check("22 · 实例与样件共用同一份网格数据",
+                  twin.data is src.data, f"{twin.data.name} / {src.data.name}")
+            check("22 · 独立与样件各是各的网格",
+                  solo.data is not src.data,
+                  f"{solo.data.name} / {src.data.name}")
+            faces = (len(src.data.polygons), len(twin.data.polygons),
+                     len(solo.data.polygons))
+            check("22 · 挤出面只长在共享数据上：样件与实例 10 面、独立 6 面",
+                  faces == (10, 10, 6), str(faces))
+            check("22 · 独立带走了修改器与刚体",
+                  [m.type for m in solo.modifiers] == ["BEVEL"]
+                  and solo.rigid_body is not None
+                  and abs(solo.rigid_body.mass - 2.0) < 1e-6,
+                  f"{[m.type for m in solo.modifiers]} / {solo.rigid_body}")
+            check("22 · 空壳什么也没带（修改器清空、没有刚体）",
+                  len(shell.modifiers) == 0 and shell.rigid_body is None,
+                  f"{[m.type for m in shell.modifiers]} / {shell.rigid_body}")
+            check("22 · 副本不带父级（三件都是自由物体）",
+                  all(o.parent is None for o in (twin, solo, shell)))
 
     if name.startswith("18"):
         body = d.objects.get("SAR_Fuselage")
