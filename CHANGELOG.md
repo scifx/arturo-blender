@@ -5,6 +5,34 @@
 
 ---
 
+## [0.4.19] —— 真机环境改指 `scifx/blender_bin`，20 关实测全绿（2026-12-16）
+
+### 新增
+- **`tests/blender_bin.sh`**：把 [`scifx/blender_bin`](https://github.com/scifx/blender_bin)
+  的安装目录包成 gate.sh 能用的一个可执行文件，也可以直接当 blender 用。
+  - `--env` 打印 `BLENDER_BIN` / `PATH` / `LD_LIBRARY_PATH` / llvmpipe 那几行，
+    `eval "$(tests/blender_bin.sh --env)"` 一把配好；装到别处用 `BLENDER_BIN_DIR=`。
+  - 三条踩过的坑写进注释：`run-blender.sh` 自己读 `BLENDER_BIN`（不清会 exec 自己，
+    报 `Argument list too long`）；界面关卡找的是**门禁那个 shell** 的 `xvfb-run`，
+    所以必须 `--env` 导进当前 shell；`EGL_BAD_MATCH` / Vulkan 警告是无 GPU 机器的正常噪音。
+
+### 变化
+- README「真机测试」一节改指 `scifx/blender_bin` 为首选：克隆 → `./setup.sh --gui-smoke` →
+  `eval "$(tests/blender_bin.sh --env)"` → `bash tests/gate.sh`；
+  官方站直连 + `tests/provision.sh` 降为备选（CI 走那条）。
+- `docs/真机环境-如何准备.md` 同步：新增 1.1 节讲那个仓库里有什么、三条使用纪律；
+  4.1 节改成「首选一行 `--env`，手动版逐条列清每个环境变量少了会怎样」；
+  参考输出与记录刷新为本次实测。
+- `CONTRIBUTING.md` 的 Blender 准备步骤同步。
+
+### 文档与测试
+- 真机 9 关 + 离线 11 关 **20/20 全绿**（Blender 5.3.1 RC / 自带 Xvfb + Mesa llvmpipe）：
+  示例 99、词汇示例 142/142、逐操作 294（141/141 op）、文档代码块 3 篇、网格数据 28、
+  运行时 68、安装卸载 52、变异 8/8、界面 19。
+- `docs/门禁.md` 记录更新为本次实测，并注明 pyart 一致性那关为何不再常驻。
+
+---
+
 ## [0.4.18] —— 模型进主 README，细节下沉到 docs（2026-12-16）
 
 ### 新增

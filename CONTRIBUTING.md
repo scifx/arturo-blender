@@ -10,9 +10,17 @@ bash tests/provision.sh          # 下载 Blender + 装界面测试要的 Xvfb/G
 细节（下载源、系统库、各参数为什么必须有、Blender 为什么会消失）见
 [`docs/真机环境-如何准备.md`](docs/真机环境-如何准备.md)。
 
+首选 [`scifx/blender_bin`](https://github.com/scifx/blender_bin)（自带运行库与 Xvfb/Mesa）：
+
 ```bash
-export BLENDER_BIN=~/.cache/bl/blender-5.3.0-linux-x64/blender
+git clone https://github.com/scifx/blender_bin.git ~/blender_bin
+(cd ~/blender_bin && ./setup.sh --gui-smoke)
+eval "$(tests/blender_bin.sh --env)"              # 仓库自带的适配器
 ```
+
+能直连 `download.blender.org` 时也可以 `bash tests/provision.sh`，
+然后 `export BLENDER_BIN=~/.cache/bl/blender-5.3.0-linux-x64/blender`。
+只支持 Blender 5.3。
 
 ## 跑测试
 

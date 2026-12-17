@@ -2,8 +2,8 @@
 
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-5.3-orange.svg)](https://www.blender.org/)
-[![tests](https://img.shields.io/badge/门禁-20%20关%20%7C%20逐关说明-brightgreen.svg)](docs/门禁.md)
-[![status](https://img.shields.io/badge/版本-0.4.18-lightgrey.svg)](CHANGELOG.md)
+[![tests](https://img.shields.io/badge/最近完整门禁-20%2F20%20通过-brightgreen.svg)](docs/门禁.md)
+[![status](https://img.shields.io/badge/版本-0.4.19-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -276,17 +276,32 @@ python3 tools/audit_batch.py --verify docs/提案-原语统一.md   # 分类表�
 替身只实现了插件用到的那部分 API，**它会替真 bug 打掩护**——0.2.0 修掉的三个 bug
 全是离线全绿、一上真机就炸的。所以真机关卡是必过项：
 
+**首选 [`scifx/blender_bin`](https://github.com/scifx/blender_bin)** —— 那个仓库里就有
+Blender 5.3.1 的 Linux 分片归档、缺的运行库，以及一份 Xvfb + Mesa 软件渲染包：
+不联网、不要 root、不写系统目录，解包就能跑，界面关卡也不用另装 Xvfb。
+
 ```bash
-bash tests/provision.sh                  # 备齐 Blender 5.3 + 界面测试依赖
-export BLENDER_BIN=~/.cache/bl/blender-5.3.0-linux-x64/blender
-bash tests/gate.sh                       # 离线 11 关 + 真机 9 关，共 20 关
+git clone https://github.com/scifx/blender_bin.git ~/blender_bin
+(cd ~/blender_bin && ./setup.sh --gui-smoke)   # 校验分片 → 解包 → 冒烟（headless / Cycles / EEVEE）
+eval "$(tests/blender_bin.sh --env)"           # 一把设好 BLENDER_BIN / PATH / llvmpipe
+bash tests/gate.sh                             # 离线 11 关 + 真机 9 关，共 20 关
 ```
 
-**只支持 Blender 5.3。** 4.x 不进矩阵：为了让它也绿，代码里得留一路版本判断，
-收益抵不上代价。没有显示器时界面那关自动套 `xvfb-run`，没有 Xvfb 就跳过并写明跳过了什么。
+看到 `BLENDER_SMOKE_OK 5.3.1 Release Candidate`、`BLENDER_CYCLES_RENDER_OK`、
+`BLENDER_GUI_SMOKE_OK`、`BLENDER_EEVEE_SMOKE_OK` 就说明这台机器准备好了。
 
-环境怎么准备、无 GPU 的容器里怎么配、Blender 为什么会「凭空消失」——
-见 [`docs/真机环境-如何准备.md`](docs/真机环境-如何准备.md)；
+`tests/blender_bin.sh` 是那个仓库的一层薄适配（也能直接当 blender 用），做三件事：
+把自带的运行库与 Xvfb 摆进 `PATH` / `LD_LIBRARY_PATH`、无 GPU 时打开 Mesa llvmpipe、
+并清掉会让自己无限递归的 `BLENDER_BIN`。装到别处就
+`eval "$(BLENDER_BIN_DIR=/path/to/blender_bin tests/blender_bin.sh --env)"`。
+
+**备选：官方站直连。** 能访问 `download.blender.org` 的机器上，
+`bash tests/provision.sh` 会自己下载解包（CI 走的就是这条路）。
+两条路装出来的是同一个 5.3，`BLENDER_BIN` 指过去即可。
+
+**只支持 Blender 5.3。** 4.x 不进矩阵：为了让它也绿，代码里得留一路版本判断，
+收益抵不上代价。没有显示器时界面那关自动套 `xvfb-run`，连 Xvfb 都没有就跳过并写明跳过了什么。
+
 每一关管什么、最近一次记录、为什么单独立一关 —— 见 [`docs/门禁.md`](docs/门禁.md)。
 
 ## 7. 能力概览（141 个注册 op）

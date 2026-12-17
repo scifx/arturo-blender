@@ -6,6 +6,10 @@
 #   BL_DIR=~/blender tests/provision.sh
 #
 # 装完会打印 gate.sh 要用的环境变量。
+#
+# 下不动 download.blender.org 的机器（离网沙箱、某些 CI）请用现成的包：
+#   https://github.com/scifx/blender_bin —— 分片归档 + 系统库 + Xvfb/Mesa，解包即用。
+#   配好之后：eval "$(tests/blender_bin.sh --env)" && bash tests/gate.sh
 
 set -u
 BL_DIR="${BL_DIR:-$HOME/.cache/bl}"
