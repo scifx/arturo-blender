@@ -46,20 +46,51 @@ def _place(ob, location=None, rotation=None, scale=None, smooth=False, collectio
     return _bl.obj_info(ob)
 
 
+def _spots(location) -> list:
+    """把「一个位置」或「一批位置」统一成位置表（F 类创建词的入口）。
+
+    `[0 0 0]` 是一个位置；`[[0 0 0] [0 0 1]]` 是一排。
+    写 null 也是一个位置（交给下游按默认处理），不是「零个」——
+    创建词给空表没有任何意义，所以明确报错，别静默建出空气。
+    """
+    if location is None:
+        return [None]
+    return _bl.vec3_rows(location, op_id="mesh.build", param="location")
+
+
+def _label(template, default_name, index, total):
+    """`.名称` 里的 `###` 换成三位序号；一批而没写模板时，让 Blender 自己加后缀。"""
+    if not template:
+        return default_name
+    if "###" in template:
+        return template.replace("###", f"{index + 1:03d}")
+    return template
+
+
 def _build(default_name, verts, edges, faces, kw, location=None):
-    ob = _bl.new_mesh_object(kw.get("name") or default_name, verts, edges, faces)
-    return _place(ob, location, kw.get("rotation"), kw.get("scale"),
-                  kw.get("smooth"), kw.get("collection"))
+    """建一个 —— 给一批位置就建一排（R1：一个位置还是一个字典）。"""
+    spots = _spots(location)
+    total = len(spots)
+    out = []
+    for i, spot in enumerate(spots):
+        # 每个物体一份独立的点面表：Blender 会自己拷一份，但别让两个物体
+        # 共享同一个 Python 列表，将来在别处原地改会互相污染。
+        ob = _bl.new_mesh_object(_label(kw.get("name"), default_name, i, total),
+                                 [list(v) for v in verts], list(edges),
+                                 [tuple(f) for f in faces])
+        out.append(_place(ob, spot, kw.get("rotation"), kw.get("scale"),
+                          kw.get("smooth"), kw.get("collection")))
+    return out[0] if len(out) == 1 else out
 
 
-@op("mesh.cube", args=(A("size", "number", "边长"), A("location", "vec3", "放在哪 [x y z]")), opts=_COMMON,
+@op("mesh.cube", args=(A("size", "number", "边长"), A("location", "any", "放在哪 [x y z]；给一批位置就建一排")), opts=_COMMON,
     returns="dict", doc="创建立方体",
     examples=("创建立方体 2 [0 0 1]",))
 def mesh_cube(size, location, **kw):
     return _build("Cube", *mk.cube(size), kw, location)
 
 
-@op("mesh.plane", args=(A("size", "number", "边长"), A("location", "vec3", "放在哪 [x y z]")), opts=_COMMON,
+@op("mesh.plane", args=(A("size", "number", "边长"), A("location", "any", "放在哪 [x y z]；给一批位置就建一排")), opts=_COMMON,
     returns="dict", doc="创建平面",
     examples=("创建平面 20 [0 0 0]",))
 def mesh_plane(size, location, **kw):
@@ -67,7 +98,7 @@ def mesh_plane(size, location, **kw):
 
 
 @op("mesh.grid", args=(A("size", "number", "边长"), A("segments", "int", "每边切成几段"),
-                       A("location", "vec3", "放在哪 [x y z]")),
+                       A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("x", "int", None, "单独指定 X 方向分段"),
                     O("y", "int", None, "单独指定 Y 方向分段")),
     returns="dict", doc="创建栅格面（地形、布料常用）",
@@ -76,7 +107,7 @@ def mesh_grid(size, segments, location, x=None, y=None, **kw):
     return _build("Grid", *mk.grid(size, x or segments, y or segments), kw, location)
 
 
-@op("mesh.circle", args=(A("radius", "number", "半径"), A("location", "vec3", "放在哪 [x y z]")),
+@op("mesh.circle", args=(A("radius", "number", "半径"), A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("segments", "int", 32, "分段数"), O("fill", "bool", True, "填充成面")),
     returns="dict", doc="创建圆形",
     examples=("创建圆 1.5 [0 0 0]",))
@@ -85,7 +116,7 @@ def mesh_circle(radius, location, segments=32, fill=True, **kw):
 
 
 @op("mesh.cylinder", args=(A("radius", "number", "半径"), A("depth", "number", "高度"),
-                           A("location", "vec3", "放在哪 [x y z]")),
+                           A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("segments", "int", 32, "分段数"),),
     returns="dict", doc="创建圆柱",
     examples=("创建圆柱 0.35 3 [0 0 1.5]",))
@@ -94,7 +125,7 @@ def mesh_cylinder(radius, depth, location, segments=32, **kw):
 
 
 @op("mesh.cone", args=(A("radius", "number", "底面半径"), A("depth", "number", "高度"),
-                       A("location", "vec3", "放在哪 [x y z]")),
+                       A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("segments", "int", 32, "分段数"),),
     returns="dict", doc="创建圆锥",
     examples=("创建圆锥 1 2 [0 0 1]",))
@@ -102,7 +133,7 @@ def mesh_cone(radius, depth, location, segments=32, **kw):
     return _build("Cone", *mk.cone(radius, depth, segments), kw, location)
 
 
-@op("mesh.sphere", args=(A("radius", "number", "半径"), A("location", "vec3", "放在哪 [x y z]")),
+@op("mesh.sphere", args=(A("radius", "number", "半径"), A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("segments", "int", 32, "经向分段"), O("rings", "int", 16, "纬向分段")),
     returns="dict", doc="创建球体",
     examples=("创建球体 0.8 [0 0 1]",))
@@ -111,7 +142,7 @@ def mesh_sphere(radius, location, segments=32, rings=16, **kw):
 
 
 @op("mesh.torus", args=(A("major", "number", "主半径"), A("minor", "number", "管子半径"),
-                        A("location", "vec3", "放在哪 [x y z]")),
+                        A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("segments", "int", 32, "主分段"), O("rings", "int", 12, "次分段")),
     returns="dict", doc="创建圆环",
     examples=("创建圆环 1 0.25 [0 0 1]",))
@@ -122,7 +153,7 @@ def mesh_torus(major, minor, location, segments=32, rings=12, **kw):
 @op("mesh.text",
     args=(A("text", "string", "要写入文本物体的内容"),
           A("size", "number", "文字尺寸"),
-          A("location", "vec3", "放在哪 [x y z]")),
+          A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=(), returns="dict", doc="创建 Blender 文本物体，不转换为曲线",
     examples=('创建文本 "Hello, Blender" 1 [0 0 0]',))
 def mesh_text(text, size, location):
@@ -154,7 +185,7 @@ def mesh_text(text, size, location):
 
 @op("mesh.fromData", args=(A("verts", "block", "顶点坐标表 [[x y z] ...]"),
                            A("faces", "block", "面索引表 [[0 1 2 3] ...]", nullable=True),
-                           A("location", "vec3", "放在哪 [x y z]")),
+                           A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("edges", "block", None, "边索引表 [[0 1] ...]"),),
     returns="dict", doc="用点和面的原始数据直接建网格",
     examples=('按数据建网格 [[0 0 0][0 -1 0][1 0 0]] [[0 1 2]] [0 0 0]',))
@@ -172,7 +203,7 @@ def mesh_from_data(verts, faces=None, location=None, edges=None, **kw):
 
 @op("mesh.loft",
     args=(A("sections", "block", "至少两圈截面；每圈至少三点、点数相同，且为有限三维坐标"),
-          A("location", "vec3", "放在哪 [x y z]")),
+          A("location", "any", "放在哪 [x y z]；给一批位置就建一排")),
     opts=_COMMON + (O("caps", "bool", True, "封住首尾截面"),),
     returns="dict", doc="连接一串有序截面环，放样成封闭或开口网格",
     examples=('截面放样 [[[-1 -1 0][-1 1 0][1 1 0][1 -1 0]] '

@@ -1086,6 +1086,43 @@ def _check_write_batch() -> None:
           and not bpy.data.objects[k[0]].animation_data,
           f"清掉了 {[g['cleared'] for g in got]} 条")
 
+    # 13. 逐项参数（D 类）：姿态与创建词也能一人给一套
+    t1, t2 = "WB_POSE_A", "WB_POSE_B"
+    for name, at in ((t1, (108, 0, 0)), (t2, (114, 0, 0))):
+        invoke("mesh.cube", {"size": 1, "location": list(at)}, {"name": name})
+    invoke("mesh.rotate", {"objects": [t1, t2], "rotation": [[0, 0, 90], [0, 0, 45]]}, {})
+    spin = [round(bpy.data.objects[n].rotation_euler[2] * 57.2958) % 360
+            for n in (t1, t2)]
+    check("旋转 逐物体角度各是各的", spin == [90, 45], f"Z 角={spin}")
+    invoke("mesh.scale", {"objects": [t1, t2], "factor": [[2, 2, 2], [3, 3, 3]]}, {})
+    check("缩放 逐物体倍数各是各的",
+          tuple(round(c, 2) for c in bpy.data.objects[t2].scale) == (3, 3, 3))
+    invoke("modifier.array", {"objects": [t1, t2], "count": [2, 4],
+                              "offset": [[1, 0, 0], [2, 0, 0]]}, {})
+    arrays = [bpy.data.objects[n].modifiers[0] for n in (t1, t2)]
+    check("阵列 逐物体个数与间距各是各的",
+          [m.count for m in arrays] == [2, 4]
+          and [list(m.constant_offset_displace)[0] for m in arrays] == [1.0, 2.0],
+          str([m.count for m in arrays]))
+    invoke("modifier.mirror", {"objects": [t1, t2],
+                               "position": [[0, 0, 0], [0, 5, 0]]}, {"x": True})
+    planes = [tuple(round(c, 2) for c in bpy.data.objects[n].modifiers[-1]
+                    .mirror_object.location) for n in (t1, t2)]
+    check("镜像 逐物体平面各是各的（各用各的 Empty）",
+          planes == [(0, 0, 0), (0, 5, 0)] and planes[0] != planes[1], str(planes))
+    invoke("object.origin", {"objects": [t1, t2],
+                             "position": [[0, 0, 1], [0, 0, 2]]}, {})
+    check("物体中点 逐物体落点各是各的",
+          [round(bpy.data.objects[n].location[2], 2) for n in (t1, t2)] == [1, 2])
+    dup = invoke("object.duplicate", {"objects": [t1, t2],
+                                      "location": [[10, 0, 0], [20, 0, 0]]},
+                 {"name": "WB_DUP_###"})
+    check("复制物体 一批 → 一批副本", isinstance(dup, list) and len(dup) == 2
+          and [d["name"] for d in dup] == ["WB_DUP_001", "WB_DUP_002"], str(dup)[:120])
+    check("复制物体 每件落在自己那个位置",
+          [tuple(round(c, 1) for c in bpy.data.objects[d["name"]].location[:1])
+           for d in dup] == [(10.0,), (20.0,)])
+
     # 12. 写词空表要报错，读词才空进空出
     for op_id, params in (("mesh.subdivide", {"objects": [], "cuts": 1}),
                           ("modifier.apply", {"objects": []}),
@@ -1097,6 +1134,76 @@ def _check_write_batch() -> None:
             check(f"{op_id} 空表 → 报错", getattr(exc, "code", "") == "no_object", str(exc))
         else:
             check(f"{op_id} 空表 → 报错", False, "居然返回了结果")
+
+
+def _check_build_batch() -> None:
+    """F 类（创建）与 C 类（聚合）的批量形状。
+
+    创建词收一批坐标 = 建一排（R1：一个位置还是一个字典）；
+    聚合词的输出**不是**输入的镜像，所以形状要单独断言 ——
+    分离一批物体，结果是一张平铺的表，每行带「来源」。
+    """
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    # 1. 一批位置 → 一排物体，名字走 ### 模板
+    got = invoke("mesh.cube", {"size": 0.4,
+                               "location": [[0, 0, 0], [0, 0, 1], [0, 0, 2]]},
+                 {"name": "WB_PILLAR_###"})
+    check("创建立方体 一批位置 → 一排字典", isinstance(got, list) and len(got) == 3,
+          str(got)[:100])
+    names = [g["name"] for g in got]
+    check("创建立方体 ### 模板依次编号",
+          names == ["WB_PILLAR_001", "WB_PILLAR_002", "WB_PILLAR_003"], str(names))
+    check("创建立方体 各自落在自己的位置上",
+          [round(bpy.data.objects[n].location[2], 1) for n in names] == [0, 1, 2])
+
+    # 2. R1：只给一个位置，还是一个字典（不能变成只有一个元素的表）
+    single = invoke("mesh.sphere", {"radius": 0.5, "location": [4, 0, 0]},
+                    {"name": "WB_ONE_BALL"})
+    check("创建球 单个位置 → 还是字典", isinstance(single, dict)
+          and single["name"] == "WB_ONE_BALL")
+
+    # 3. 其它创建词同样收一批（栅格 / 灯光）
+    grids = invoke("mesh.grid", {"size": 1, "segments": 2,
+                                 "location": [[0, 0, 5], [2, 0, 5]]},
+                   {"name": "WB_TILE_##"})
+    check("创建栅格 一批位置 → 一排", isinstance(grids, list) and len(grids) == 2)
+    lights = invoke("render.light", {"type": "POINT",
+                                     "location": [[0, 0, 3], [2, 0, 3]],
+                                     "energy": 200},
+                    {"name": "WB_LAMP_###"})
+    check("添加灯光 一批位置 → 一排灯", isinstance(lights, list) and len(lights) == 2
+          and [l["name"] for l in lights] == ["WB_LAMP_001", "WB_LAMP_002"],
+          str(lights)[:120])
+
+    # 4. C 类：分离元素收一批，输出平铺 + 来源
+    for tag, at in (("WB_ISL_A", 0), ("WB_ISL_B", 10)):
+        invoke("mesh.fromData",
+               {"verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                          [3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+                "faces": [[0, 1, 2, 3], [4, 5, 6, 7]], "location": [at, 0, 0]},
+               {"name": tag})
+    parts = invoke("mesh.separate", {"objects": ["WB_ISL_A", "WB_ISL_B"]},
+                   {"name": "WB_PIECE_###"})
+    check("分离元素 一批 → 平铺的一张表", isinstance(parts, list) and len(parts) == 4,
+          f"{len(parts) if isinstance(parts, list) else parts}")
+    check("分离元素 每行都带来源",
+          {p.get("source") for p in parts} == {"WB_ISL_A", "WB_ISL_B"},
+          str([p.get("source") for p in parts]))
+    check("分离元素 拆出来的名字互不重复",
+          len({p["name"] for p in parts}) == len(parts),
+          str([p["name"] for p in parts]))
+
+    # 5. 单个物体分离：行为与以前一致（列表、原物体在最前）
+    invoke("mesh.fromData",
+           {"verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                      [3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+            "faces": [[0, 1, 2, 3], [4, 5, 6, 7]], "location": [20, 0, 0]},
+           {"name": "WB_ISL_C"})
+    single_parts = invoke("mesh.separate", {"objects": "WB_ISL_C"}, {})
+    check("分离元素 单个仍然还一张表", isinstance(single_parts, list)
+          and len(single_parts) == 2 and "source" not in single_parts[0])
 
 
 # --------------------------------------------------------------- 用例表
@@ -1176,6 +1283,7 @@ CASES: list[tuple] = [
     (None, _check_read_batch, None, None),
     (None, _check_select_batch, None, None),
     (None, _check_write_batch, None, None),
+    (None, _check_build_batch, None, None),
     # ---------------------------------------------------------- 网格读取
     ("mesh.data", {"objects": "Quad"}, {},
      lambda r: len(r.get("verts", [])) == 4),
@@ -1397,7 +1505,7 @@ CASES: list[tuple] = [
      lambda r: abs(r["rotation"][0] - 90.0) < 1e-3),
     ("mesh.scale", {"objects": "Spike", "factor": [1, 1, 1.2]}, {},
      lambda r: abs(bpy.data.objects["Spike"].scale[2] - 1.2) < 1e-5),
-    ("object.duplicate", {"object": "Spike", "location": [1, 3, 0]},
+    ("object.duplicate", {"objects": "Spike", "location": [1, 3, 0]},
      {"name": "Spike-copy", "linked": False}, lambda r: has("Spike-copy")),
     ("object.parent", {"child": "Spike-copy", "parent": "Box"}, {"keepTransform": True},
      lambda r: bpy.data.objects["Spike-copy"].parent is bpy.data.objects["Box"]),
@@ -1839,7 +1947,7 @@ CASES: list[tuple] = [
              for i in range(3))),
     # 走的是原生 separate(LOOSE)：哪一块留在原物体上由 Blender 决定，所以只验
     # 「两块都在、面数/点数对、父级和世界中心都对」，不锁死顺序。
-    ("mesh.separate", {"object": "Joined"}, {"name": "Part_###"},
+    ("mesh.separate", {"objects": "Joined"}, {"name": "Part_###"},
      lambda r: len(r) == 2 and has("Part_001") and has("Part_002")
      and all(faces(n) == 6 for n in ("Part_001", "Part_002"))
      and all(len(bpy.data.objects[n].data.vertices) == 8

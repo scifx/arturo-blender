@@ -911,27 +911,30 @@ def _component_rotate_or_scale(ob, kind, values, space, center, op_id,
 
 @op("mesh.scale",
     args=(A("objects", "objects", "物体或物体集"),
-          A("factor", "vec3", "缩放倍数 [x y z]")),
+          A("factor", "any", "缩放倍数 [x y z]；一批物体时可以逐个给")),
     opts=_LEVEL_FLAGS + (O("increment", "bool", False, "物体层级在当前缩放上相乘"),
                          O("local", "bool", False, "按物体局部坐标轴缩放")),
     returns="any", doc="默认缩放物体或物体集合；点 / 边 / 面 / 元素属性指定网格层级。物体层级的 .增量在当前缩放上相乘；组件围绕当前选区中心缩放，.局部按物体局部轴",
     examples=("全选.面 板 | 缩放.面 [1.1 1.1 1]",
-              "缩放.增量 柱子 [1.1 1.1 1.1]"))
+              "缩放.增量 柱子 [1.1 1.1 1.1]",
+              '缩放 (找物体 "柱_*") [[1 1 2] [2 2 3]]'))
 def mesh_scale(objects, factor, verts=False, edges=False, faces=False,
                elements=False, increment=False, local=False):
     space = "LOCAL" if local else "WORLD"
-    values = _vec3(factor, op_id="mesh.scale", param="factor")
     kind = _kind_from_flags("mesh.scale", default="object", verts=verts,
                             edges=edges, faces=faces, elements=elements)
     obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    scales = [_vec3(_bl.per_object(factor, n, i), op_id="mesh.scale", param="factor")
+              for i in range(n)]
     out = []
     if kind == "object":
         with _bl.batch_sync():
-            for ob in obs:
+            for ob, values in zip(obs, scales):
                 _set_object_scale(ob, values, increment, space)
                 out.append(dict(_bl.obj_info(ob, with_mesh=False), scaled=1))
     else:
-        for ob in obs:
+        for ob, values in zip(obs, scales):
             out.append(_component_rotate_or_scale(ob, kind, values, space, None,
                                                    "mesh.scale", scale=True))
     return _bl.shaped(objects, out)
@@ -939,27 +942,29 @@ def mesh_scale(objects, factor, verts=False, edges=False, faces=False,
 
 @op("mesh.rotate",
     args=(A("objects", "objects", "物体或物体集"),
-          A("rotation", "vec3", "欧拉角（度）[x y z]")),
+          A("rotation", "any", "欧拉角（度）[x y z]；一批物体时可以逐个给")),
     opts=_LEVEL_FLAGS + (O("increment", "bool", False, "物体层级在当前旋转上叠加"),
                          O("local", "bool", False, "按物体局部坐标轴旋转")),
     returns="any", doc="默认旋转物体或物体集合；点 / 边 / 面 / 元素属性指定网格层级，角度为 XYZ 欧拉角（度）。物体层级的 .增量叠加当前旋转；组件围绕选区中心旋转，.局部按物体局部坐标解释",
     examples=("旋转.增量.局部 柱子 [0 0 15]",
-              "按编号选.面 板 [0] | 旋转.面 [0 0 30]"))
+              "按编号选.面 板 [0] | 旋转.面 [0 0 30]",
+              '旋转 (找物体 "灯_*") [[0 0 15] [0 0 30]]'))
 def mesh_rotate(objects, rotation, verts=False, edges=False, faces=False,
                 elements=False, increment=False, local=False):
     space = "LOCAL" if local else "WORLD"
-    angles = _rotation_angles(rotation)
     kind = _kind_from_flags("mesh.rotate", default="object", verts=verts,
                             edges=edges, faces=faces, elements=elements)
     obs = _bl.resolve_objects(objects)
+    n = len(obs)
+    angles_of = [_rotation_angles(_bl.per_object(rotation, n, i)) for i in range(n)]  # R8 先验
     out = []
     if kind == "object":
         with _bl.batch_sync():
-            for ob in obs:
+            for ob, angles in zip(obs, angles_of):
                 _set_object_rotation(ob, angles, increment, space)
                 out.append(dict(_bl.obj_info(ob, with_mesh=False), rotated=1))
     else:
-        for ob in obs:
+        for ob, angles in zip(obs, angles_of):
             out.append(_component_rotate_or_scale(ob, kind, angles, space, None,
                                                    "mesh.rotate", scale=False))
     return _bl.shaped(objects, out)
@@ -1752,26 +1757,7 @@ def mesh_join(objects, name=None, weld=None):
                 welded=welded)
 
 
-@op("mesh.separate",
-    args=(A("object", "object", "要拆的物体"),),
-    opts=(O("name", "string", None, "拆出来怎么命名，### 会变成 001、002 …"),),
-    returns="block",
-    doc="分离元素：把一个物体里互不相连的部分拆成各自独立的物体",
-    examples=("分离元素 碎了的石头",
-              '分离元素.名称: "碎块_###" 石头'))
-def mesh_separate(object, name=None):  # noqa: A002
-    """一个物体 → 一批物体。这是「单物体」散回「数组流」的入口。
-
-    **底层是 Blender 原生的** ``bpy.ops.mesh.separate(type='LOOSE')`` ——
-    进编辑模式、全选、交给 Blender 拆，再退出。以前这里是自己在 Python 里
-    按连线求连通块、再一块块重建网格，几万面就要卡上好几秒；原生那条路
-    是 C 代码一次算完，而且材质、UV、顶点组、形态键、父子层级、
-    ``matrix_parent_inverse`` 全由 Blender 自己搬，不会漏也不会错。
-
-    只有一块就原样还回去（还是列表，这样下游不用分情况写）。
-    返回顺序：**原物体排在第一个**，其余按 Blender 新建的顺序跟在后面。
-    """
-    ob = _bl.resolve_object(object)
+def _separate_one(ob, name=None):
     if getattr(ob, "type", "MESH") != "MESH":
         raise OpError("no_mesh", name=ob.name)
 
@@ -1845,7 +1831,40 @@ def mesh_separate(object, name=None):  # noqa: A002
         context.view_layer.update()
     except Exception:  # noqa: BLE001
         pass
-    return [_bl.obj_info(item) for item in parts]
+    return parts
+
+
+@op("mesh.separate",
+    args=(A("objects", "objects", "要拆的物体，一个或一批"),),
+    opts=(O("name", "string", None, "拆出来怎么命名，### 会变成 001、002 …"),),
+    returns="any",
+    doc="分离元素：把一个物体里互不相连的部分拆成各自独立的物体。"
+        "一批物体各拆各的，结果**平铺**成一张表，每一行带「来源」字段",
+    examples=("分离元素 碎了的石头",
+              '分离元素.名称: "碎块_###" 石头',
+              '分离元素 (找物体 "石_*")'))
+def mesh_separate(objects, name=None):  # noqa: A002
+    """一批 → 一张平铺的表（C 类：输出形状不是输入的镜像）。
+
+    单个物体时行为与以前完全一样（列表、原物体在最前）。一批物体时，
+    每件拆出来的零件都接在同一张表里，并带上 `source`（来源物体）——
+    不这样做，用户就没法知道哪块是从哪拆出来的。
+    """
+    obs = _bl.resolve_objects(objects)
+    out = []
+    for ob in obs:
+        # 名称模板给一批物体时加上物体名，否则 `碎块_###` 会在第二个物体上
+        # 撞回 001，Blender 只能悄悄改名，用户对不上号。
+        base = name if (name is None or len(obs) == 1) else f"{name}_{ob.name}"
+        # 记下原名再拆 —— 拆的过程会把原物体改名，拆完再读就变成新名字了。
+        origin = ob.name
+        parts = _separate_one(ob, base)
+        for item in parts:
+            row = _bl.obj_info(item)
+            if len(obs) > 1:
+                row["source"] = origin
+            out.append(row)
+    return out
 
 
 # ------------------------------------------------------------- 转为网格

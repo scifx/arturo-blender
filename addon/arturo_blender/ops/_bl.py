@@ -10,7 +10,7 @@ import math
 from typing import Any, Iterable, Sequence
 
 from ..core.meshkernel import derive_edges, mesh_elements
-from ..core.registry import OpError
+from ..core.registry import OpError, fuse_signs
 
 try:  # pragma: no cover
     import bpy as _bpy  # type: ignore
@@ -934,6 +934,39 @@ def clamp_index(i: int, count: int) -> int:
     if not (0 <= i < count):
         raise OpError("bad_index", index=i, count=count)
     return i
+
+
+def vec3_rows(value: Any, *, op_id: str = "", param: str = "location") -> list:
+    """`[x y z]` 或 `[[x y z] …]` → 位置表（每行都已粘好游离负号）。
+
+    为什么要有它：`location` 这类参数升级成 `any` 之后就不再经过词层的
+    `vec3` 转换，而 Arturo 的 `[0 0 -1]` 是**四个记号**（负号是单独的）。
+    不收这一层，`[4 -4 6]` 会原样变成 `[4, '-', 4, 6]` 砸到 Blender 脸上。
+    """
+    value = fuse_signs(value)
+    if value is None:
+        return [None]
+
+    def row_of(item):
+        item = fuse_signs(item)
+        if (not isinstance(item, (list, tuple)) or len(item) != 3
+                or not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                           for c in item)):
+            raise OpError("bad_type", op=op_id or "?", param=param,
+                          expect="三维坐标 [x y z]", got=str(item))
+        return tuple(float(c) for c in item)
+
+    if (isinstance(value, (list, tuple)) and len(value) == 3
+            and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                    for c in value)):
+        return [row_of(value)]
+    if not isinstance(value, (list, tuple)):
+        raise OpError("bad_type", op=op_id or "?", param=param,
+                      expect="三维坐标 [x y z] 或一批坐标", got=str(value))
+    if not value:
+        raise OpError("bad_type", op=op_id or "?", param=param,
+                      expect="三维坐标 [x y z] 或一批坐标", got="空表")
+    return [row_of(item) for item in value]
 
 
 def vec3(v: Sequence[float] | None, default=(0.0, 0.0, 0.0)) -> tuple:
