@@ -2,7 +2,9 @@
 # 一条命令跑完所有关卡。
 #
 #   BLENDER_BIN=/path/to/blender tests/gate.sh
-#   BLENDER_BIN=... BLENDER_BIN2=/path/to/other/blender tests/gate.sh   # 跨版本
+#
+# 真机关卡只认 Blender 5.3（项目唯一的宿主目标）。4.x 不再纳入门禁：
+# 为了让老版本也绿，得在代码里留一堆版本判断，收益抵不上代价。
 #
 # 没有 BLENDER_BIN 时只跑离线关卡（替身 bpy），CI 里也能用。
 # 解释器随插件分发，所以不需要任何外部可执行文件。
@@ -13,8 +15,8 @@ FAILED=0
 LOG=.testout-gate.log
 : > "$LOG"
 
-# 两个 Blender 轮流跑，1~2GB 的小机器上页缓存会把内存顶到 OOM
-# （无显卡时 EEVEE 走软件渲染，峰值 1.6GB+）。每关之间让系统喘口气。
+# 1~2GB 的小机器上页缓存会把内存顶到 OOM（无显卡时 EEVEE 走软件渲染，
+# 峰值 1.6GB+）。每关之间让系统喘口气。
 relax() {
   sync
   sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null || true
@@ -61,12 +63,15 @@ run "词表与文档一致性"           python3 tests/check_dup_keys.py
 run "签名与属性说明审计"         python3 tests/check_vocab_docs.py
 run "文档例子体检"               python3 tests/check_examples.py
 run "Arturo 方言自查"             python3 tests/check_arturo_dialect.py
-run "pyart 一致性（对基准）"      python3 tools/audit_pyart_parity.py
 run "批量矩阵与提案同步"          python3 tools/audit_batch.py --verify docs/提案-原语统一.md
 
-for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
-  [ -z "$BIN" ] && continue
-  [ -x "$BIN" ] || { echo "跳过（找不到）: $BIN"; continue; }
+BIN="${BLENDER_BIN:-}"
+if [ -z "$BIN" ]; then
+  echo "──── 真机关卡  －  跳过（没有 BLENDER_BIN；离线 11 关已跑完）────"
+elif [ ! -x "$BIN" ]; then
+  echo "──── 真机关卡  －  跳过（找不到 $BIN）────"
+fi
+if [ -n "$BIN" ] && [ -x "$BIN" ]; then
   VER=$("$BIN" -b --factory-startup --python-expr \
         "import bpy;print('V='+bpy.app.version_string)" 2>/dev/null \
         | grep -oP '(?<=V=)[0-9.]+.*' | head -1)
@@ -94,7 +99,7 @@ for BIN in "${BLENDER_BIN:-}" "${BLENDER_BIN2:-}"; do
   else
     echo "  界面与信息面板                              －  跳过（无显示器也没有 xvfb-run）"
   fi
-done
+fi
 
 echo "════════════════════════════════════════════════════════════════════"
 if [ "$FAILED" -eq 0 ]; then

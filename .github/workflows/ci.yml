@@ -36,13 +36,14 @@ jobs:
         run: python3 tests/run_embedded.py
 
   # 真机关卡。下载 Blender 比较慢，所以带缓存。
+  # 只跑 5.3 —— 它是项目唯一的宿主目标；版本矩阵留成这样，将来要加版本
+  # 只改这一行，jobs 里没有第二套逻辑。
   blender:
     name: 真机 Blender ${{ matrix.version }}
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
       matrix:
-        version: ["5.3.0", "4.5.9"]
+        version: ["5.3.0"]
     steps:
       - uses: actions/checkout@v4
 

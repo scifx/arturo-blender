@@ -12,7 +12,6 @@ bash tests/provision.sh          # 下载 Blender + 装界面测试要的 Xvfb/G
 
 ```bash
 export BLENDER_BIN=~/.cache/bl/blender-5.3.0-linux-x64/blender
-export BLENDER_BIN2=~/.cache/bl/blender-4.5.9-linux-x64/blender   # 可选，LTS 对照
 ```
 
 ## 跑测试
