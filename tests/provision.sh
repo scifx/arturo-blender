@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # 把真机测试需要的东西准备好：Blender + 无显示器跑界面测试用的 Xvfb/GL。
 #
-#   tests/provision.sh                 # 装 Blender 5.3
-#   BL_VERSIONS="5.3.0 4.5.9" tests/provision.sh
+#   tests/provision.sh                 # 装 Blender 5.3（项目唯一的宿主目标）
+#   BL_VERSIONS="5.3.2" tests/provision.sh   # 5.3 系列里换个小版本
 #   BL_DIR=~/blender tests/provision.sh
 #
 # 装完会打印 gate.sh 要用的环境变量。
+#
+# 下不动 download.blender.org 的机器（离网沙箱、某些 CI）请用现成的包：
+#   https://github.com/scifx/blender_bin —— 分片归档 + 系统库 + Xvfb/Mesa，解包即用。
+#   配好之后：eval "$(tests/blender_bin.sh --env)" && bash tests/gate.sh
 
 set -u
 BL_DIR="${BL_DIR:-$HOME/.cache/bl}"
@@ -41,16 +45,17 @@ for V in $BL_VERSIONS; do
     echo "  ✓ $DIR"
   else
     echo "  ✗ 下载失败：$V"
+    echo "    —— 取不到 download.blender.org？这台机器的出网白名单里没有它。"
+    echo "       换个能直连的机器跑这句，或把官方 tar.xz 手工解到 $BL_DIR。"
   fi
 done
 
 echo
 echo "接下来："
-FIRST=""
 for V in $BL_VERSIONS; do
   D="$BL_DIR/blender-$V-linux-x64/blender"
   [ -x "$D" ] || continue
-  if [ -z "$FIRST" ]; then FIRST="$D"; echo "  export BLENDER_BIN=$D";
-  else echo "  export BLENDER_BIN2=$D"; fi
+  echo "  export BLENDER_BIN=$D"
+  break
 done
 echo "  bash tests/gate.sh"
