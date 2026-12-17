@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![blender](https://img.shields.io/badge/Blender-5.3-orange.svg)](https://www.blender.org/)
 [![tests](https://img.shields.io/badge/最近完整门禁-20%2F20%20通过-brightgreen.svg)](docs/门禁.md)
-[![status](https://img.shields.io/badge/版本-0.4.21-lightgrey.svg)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/版本-0.4.22-lightgrey.svg)](CHANGELOG.md)
 
 把 Blender 常用的内部 Python 接口 —— 建模、点/线/面编辑、修改器、材质、动画控制、
 渲染流程、事件 handle 与触发器 —— 开放成**标准 Arturo 的词**，让专业人员用接近自然语言
@@ -105,14 +105,14 @@
 
 | 类 | 个数 | 是什么 | 例 |
 | --- | --- | --- | --- |
-| **A** 已是批量 | 57 | 一个也吃、一批也吃 | `移动`、`倒角`、`上色`、`读取顶点`、`网格统计` |
-| **B** 逐物体展开 | 27 | 现在只收一个，语义天然独立 | `挤出`、`按编号选`、`环切` |
+| **A** 已是批量 | 66 | 一个也吃、一批也吃 | `移动`、`倒角`、`读取顶点`、`网格统计`、`选朝向面` |
+| **B** 逐物体展开 | 18 | 现在只收一个，语义天然独立 | `挤出`、`环切`、`平滑` |
 | **C** 聚合 / 配对 | 7 | 输出不是输入的镜像，得单独设计 | `合并网格`、`分离元素`、`布尔` |
 | **D** 逐项参数 | 6 | 物体已批量，参数还是单值 | `旋转`、`缩放`、`复制物体` |
 | **E** 保持单个 | 33 | 一动就是全局的 | `渲染静帧`、`创建集合`、`跳到帧` |
 | **F** 创建 | 11 | 该收一批坐标 | `创建立方体`、`创建球体` |
 
-A 全通（含已落地的 8 个读词）；B 剩 27（选区 9 / 改词 18），按提案逐批改；
+A 全通（读词 8 个 + 选区 9 个已落地）；B 剩 18（全是改词），按提案继续；
 C 逐词写清返回形状；D / F 排在它们后面。这张分类表**不许手写**，
 `python3 tools/audit_batch.py --markdown` 从注册表生成，门禁里有比对。
 改造顺序、到哪一步、还剩什么，全在 [`docs/提案-原语统一.md`](docs/提案-原语统一.md)。
@@ -270,7 +270,7 @@ RickBarretto 的设想是：同一套底层操作，可以用中文 / 英文 / �
 python3 tests/run_offline.py             # 示例端到端 + 场景断言      46 项
 python3 tests/run_embedded.py            # 界面不卡 / 停得下来 / 超时   61 项
 python3 tools/check_vocab.py             # 词表体检
-python3 tests/check_examples.py          # 词典例子 + 文档代码块静态检查 210 项
+python3 tests/check_examples.py          # 词典例子 + 文档代码块静态检查 216 项
 python3 tests/check_arturo_dialect.py    # 方言自查（try? / <= / => / 负数实参…）
 python3 tools/audit_batch.py --verify docs/提案-原语统一.md   # 分类表与实现同步
 ```

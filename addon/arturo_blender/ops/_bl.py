@@ -135,6 +135,12 @@ def resolve_object(ref: Any, required: bool = True):
     if isinstance(ref, dict):
         name = (ref.get("name") or ref.get("名称") or ref.get("object")
                 or ref.get("物体"))
+    elif not isinstance(ref, str):
+        # 内部调用会把已经是 bpy 物体对象的东西递进来（批量底座逐项展开时）。
+        # 认它，但只认真的还活着的那种 —— 别把任意结构的 .name 当物体名。
+        candidate = getattr(ref, "name", None)
+        if candidate is not None and bpy().data.objects.get(str(candidate)) is ref:
+            return ref
     if ref is None or name is None:
         if not required:
             return None

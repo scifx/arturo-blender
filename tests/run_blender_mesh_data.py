@@ -100,7 +100,7 @@ for p in me.polygons:
     before_uv[key] = sorted(tuple(round(c, 4) for c in uv[p.loop_start + k].uv)
                             for k in range(p.loop_total))
 
-invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
+invoke("mesh.selectFacing", {"objects": "Cube", "direction": [0, 0, 1]}, {})
 sel_n = invoke("mesh.selected", {"objects": "Cube"}, {"faces": True})["count"]
 invoke("mesh.extrude", {"objects": "Cube", "offset": 0.5}, {})
 me = ob.data
@@ -185,7 +185,7 @@ ob, me = build()
 coord_of_weight = {}
 for i, d in enumerate(me.attributes["权重"].data):
     coord_of_weight[round(d.value, 4)] = tuple(round(c, 4) for c in me.vertices[i].co)
-invoke("mesh.selectFacing", {"object": "Cube", "direction": [0, 0, 1]}, {})
+invoke("mesh.selectFacing", {"objects": "Cube", "direction": [0, 0, 1]}, {})
 invoke("mesh.delete", {"objects": "Cube"}, {"faces": True})
 me = ob.data
 ok = True

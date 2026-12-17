@@ -126,20 +126,6 @@ CREATORS = {
 #: B 类内部再分三批推进：只读最安全，选区有 R9 的坑，改动作要 R8 预检。
 B_SPLIT: dict[str, dict[str, str]] = {
 
-    "选区词": {
-        "理由": "有 R9（选择集不串味）的坑，独立一批推进",
-        "ops": {
-            "mesh.selectIndices": "按物体各自的编号表选",
-            "mesh.selectBoxVerts": "范围是物体局部坐标，逐物体独立",
-            "mesh.selectBoxFaces": "同上",
-            "mesh.selectByArea": "逐物体按面积选",
-            "mesh.selectFacing": "方向一个、物体一批（广播）",
-            "mesh.selectLinked": "逐物体扩岛",
-            "mesh.selectLoop": "逐物体环选",
-            "mesh.selectRing": "逐物体并排选",
-            "mesh.setNormal": "逐物体写点法线",
-        },
-    },
     "改词": {
         "理由": "会真改场景，必须有 R8 预检 + 批量用例",
         "ops": {

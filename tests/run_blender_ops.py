@@ -311,7 +311,7 @@ def _loop_seed_params() -> dict:
         a, b = (me.vertices[i].co for i in edge.vertices)
         if (abs(a.x - b.x) < 1e-6 and abs(a.y - b.y) < 1e-6
                 and abs(a.z - b.z) > 1.9):
-            return {"object": "Loop", "indices": [edge.index]}
+            return {"objects": "Loop", "indices": [edge.index]}
     raise AssertionError("Loop 夹具里没有轴向边")
 
 
@@ -506,10 +506,10 @@ def _check_ring_select_validation() -> None:
     """Reject empty/disconnected seeds and conflicting selection modes."""
     name = "RingSelectProbe"
     cases = [
-        ({"object": name, "indices": []}, {"edges": True}, "indices"),
-        ({"object": name, "indices": [0, 24]}, {"verts": True}, "indices"),
-        ({"object": name, "indices": [0, 15]}, {"faces": True}, "indices"),
-        ({"object": name, "indices": [5, 6]},
+        ({"objects": name, "indices": []}, {"edges": True}, "indices"),
+        ({"objects": name, "indices": [0, 24]}, {"verts": True}, "indices"),
+        ({"objects": name, "indices": [0, 15]}, {"faces": True}, "indices"),
+        ({"objects": name, "indices": [5, 6]},
          {"verts": True, "edges": True}, "selectionKind"),
     ]
     for op_id in ("mesh.selectRing", "mesh.selectLoop"):
@@ -821,6 +821,95 @@ def _check_read_batch() -> None:
     check("列出关键帧 空表进空表出", invoke("anim.keys", {"objects": []}, {}) == [])
 
 
+# ------------------------------------------- 选区的批量语义（R9 不串味）
+def _check_select_batch() -> None:
+    """九个选区词：一批物体各自选各自的，谁也别把选区漏给下一个（R9）。
+
+    这条比「能不能跑」重要得多：批量选区最容易出的错是「拿第一个物体的
+    编号表/选区套给整批」。所以断言全部落在**逐物体的选区内容**上，
+    而不是只看返回了几个字典。
+    """
+    def check(label, ok, detail=""):
+        (PASS if ok else FAIL).append(label if ok else (label, detail))
+
+    def quad(name, size, at):
+        invoke("mesh.fromData",
+               {"verts": [[0, 0, 0], [size, 0, 0], [size, size, 0], [0, size, 0]],
+                "faces": [[0, 1, 2, 3]], "location": at}, {"name": name})
+        return name
+
+    a = quad("SB_A", 1.0, (0, 0, 0))
+    b = quad("SB_B", 2.0, (6, 0, 0))          # 面积是 a 的 4 倍
+    batch = [a, b]
+
+    def sel(name, flag="verts"):
+        opts = {flag: True}
+        got = invoke("mesh.selected", {"objects": name}, opts)
+        return got["indices"]
+
+    # 1. 逐物体编号：A 选 1 个点，B 选 3 个 —— 数目不同最能暴露串味
+    got = invoke("mesh.selectIndices", {"objects": batch, "indices": [[0], [1, 2, 3]]},
+                 {"verts": True})
+    check("按编号选 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("按编号选 逐物体编号各自生效", sel(a) == [0] and sel(b) == [1, 2, 3],
+          f"A={sel(a)} B={sel(b)}")
+
+    # 2. 一套编号广播给整批
+    invoke("mesh.selectIndices", {"objects": batch, "indices": [2]}, {"verts": True})
+    check("按编号选 广播给整批", sel(a) == [2] and sel(b) == [2])
+
+    # 3. 朝向：一个方向、两个物体
+    invoke("mesh.selectFacing", {"objects": batch, "direction": [0, 0, 1]}, {})
+    check("选朝向面 一批 → 各自选中同一个朝向", sel(a, "faces") == [0] and sel(b, "faces") == [0])
+
+    # 4. 框选：局部坐标逐物体解释，所以同一只盒子在两块板上选中的点数不同
+    invoke("mesh.selectBoxVerts", {"objects": batch,
+                                   "min": [0, 0, 0], "max": [1, 1, 0]}, {})
+    check("框选点 同一只盒子按各自坐标系生效",
+          sel(a) == [0, 1, 2, 3] and len(sel(b)) == 1, f"A={sel(a)} B={sel(b)}")
+
+    # 5. 面积：A 面积 1、B 面积 4 —— 同一组阈值必须各算各的
+    invoke("mesh.selectByArea", {"objects": batch},
+           {"min": 0.5, "max": 2.0})
+    check("按面积选面 各算各的", sel(a, "faces") == [0] and sel(b, "faces") == [])
+
+    # 6. 相连：A 的种子是全部 4 个点对应的面，B 没有选区 → 退回全选
+    invoke("mesh.selectIndices", {"objects": a, "indices": [0]}, {"faces": True})
+    invoke("mesh.selectLinked", {"objects": batch}, {})
+    check("选相连 一批 → 各自扩各自的岛",
+          sel(a, "faces") == [0] and sel(b, "faces") == [0])
+
+    # 7. 设置法线：逐物体写自定义法线，形状跟着输入走
+    got = invoke("mesh.setNormal",
+                 {"objects": batch, "index": None, "normal": [0, 0, 1]}, {})
+    check("设置法线 一批 → 一批字典", isinstance(got, list) and len(got) == 2)
+    check("设置法线.清除 也能批量",
+          isinstance(invoke("mesh.setNormal",
+                            {"objects": batch, "index": None, "normal": [0, 0, 1]},
+                            {"clear": True}), list))
+
+    # 8. 环状 / 并排：Blender 原生算子，一批只能逐个进编辑模式
+    for op_id in ("mesh.selectRing", "mesh.selectLoop"):
+        grid_a = "SG_A" if op_id.endswith("Ring") else "SL_A"
+        grid_b = "SG_B" if op_id.endswith("Ring") else "SL_B"
+        invoke("mesh.grid", {"size": 2, "segments": 4, "location": [0, 0, 0]},
+               {"name": grid_a})
+        invoke("mesh.grid", {"size": 2, "segments": 4, "location": [8, 0, 0]},
+               {"name": grid_b})
+        got = invoke(op_id, {"objects": [grid_a, grid_b], "indices": [0]}, {"edges": True})
+        check(f"{op_id} 一批 → 一批字典",
+              isinstance(got, list) and len(got) == 2 and all(g["kind"] == "edges" for g in got),
+              str(got)[:120])
+
+    # 9. 写词遇空表要报错（读词才是空进空出）
+    try:
+        invoke("mesh.selectIndices", {"objects": [], "indices": [0]}, {"verts": True})
+    except Exception as exc:  # noqa: BLE001
+        check("按编号选 空表 → 报错", getattr(exc, "code", "") == "no_object", str(exc))
+    else:
+        check("按编号选 空表 → 报错", False, "居然返回了结果")
+
+
 # --------------------------------------------------------------- 用例表
 # 每条： (op_id, params, opts, checker)
 # params/opts 可以是 dict，也可以是 lambda（需要运行期才知道的值，比如修改器名）
@@ -896,6 +985,7 @@ CASES: list[tuple] = [
      lambda r: has("LoftOpen") and faces("LoftOpen") == 3),
     (None, _check_mesh_loft_rejects_invalid_inputs, None, None),
     (None, _check_read_batch, None, None),
+    (None, _check_select_batch, None, None),
     # ---------------------------------------------------------- 网格读取
     ("mesh.data", {"objects": "Quad"}, {},
      lambda r: len(r.get("verts", [])) == 4),
@@ -907,7 +997,7 @@ CASES: list[tuple] = [
      lambda r: all(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
     ("mesh.shade", {"objects": "Ball"}, {"flat": True},
      lambda r: not any(p.use_smooth for p in bpy.data.objects["Ball"].data.polygons)),
-    ("mesh.selectIndices", {"object": "Ball", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Ball", "indices": [0]},
      {"faces": True}, None),
     ("mesh.shade", {"objects": "Ball"}, {"face": True},
      lambda r: bpy.data.objects["Ball"].data.polygons[0].use_smooth
@@ -922,7 +1012,7 @@ CASES: list[tuple] = [
      lambda r: r.get("count") == 0),
     ("mesh.selectInvert", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("count") == 16),
-    ("mesh.selectIndices", {"object": "Pad", "indices": [0, 1, 2]},
+    ("mesh.selectIndices", {"objects": "Pad", "indices": [0, 1, 2]},
      {"faces": True}, lambda r: r.get("count") == 3),
     ("object.selected", {"objects": "Pad"}, {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("indices") == [0, 1, 2]),
@@ -938,11 +1028,11 @@ CASES: list[tuple] = [
      lambda r: r.get("kind") == "faces" and r.get("extruded") == 2
      and r.get("addedFaces", 0) > 0 and len(r.get("indices", [])) == 2),
     (None, _cleanup_live_face_selection, None, None),
-    ("mesh.selectFacing", {"object": "Box", "direction": [0, 0, 1]},
+    ("mesh.selectFacing", {"objects": "Box", "direction": [0, 0, 1]},
      {"tolerance": 30}, lambda r: r.get("count") == 1),
-    ("mesh.selectBoxVerts", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
+    ("mesh.selectBoxVerts", {"objects": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
-    ("mesh.selectBoxFaces", {"object": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
+    ("mesh.selectBoxFaces", {"objects": "Pad", "min": [-3, -7, -1], "max": [3, -1, 1]},
      {}, lambda r: r.get("count", 0) > 0),
     ("mesh.selected", {"objects": "Pad"}, {},
      lambda r: isinstance(r.get("indices", r.get("selected")), list)),
@@ -958,72 +1048,72 @@ CASES: list[tuple] = [
     # The same two horizontal edge seeds must diverge: ring = parallel rows;
     # loop = continue along the seed edge flow.
     (None, _prepare_ring_select_probe, None, None),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 5, 6, 10, 11, 15, 16, 20, 21]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 10, 11]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6, 10, 11]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 16
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 21]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [3, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [3, 6]},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [1, 3, 4, 6, 15, 17, 24, 26, 33, 35]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [4, 5, 6, 7]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": [5, 6, 9]},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": [5, 6, 9]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 7
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [1, 4, 5, 6, 7, 9, 13]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 6},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 10
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 6},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [4, 6, 17, 26, 35]),
-    ("mesh.selectRing", {"object": "RingSelectProbe", "indices": 5},
+    ("mesh.selectRing", {"objects": "RingSelectProbe", "indices": 5},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [1, 5, 9, 13]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [5, 6, 7, 8, 9]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [3, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [3, 6]},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [3, 6, 9, 12]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": [5, 6]},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": [5, 6]},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
      == [4, 5, 6, 7]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 6},
      {"verts": True},
      lambda r: r.get("kind") == "verts" and r.get("count") == 5
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "verts", False)
      == [1, 6, 11, 16, 21]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 6},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 6},
      {"edges": True},
      lambda r: r.get("kind") == "edges" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "edges", False)
      == [3, 6, 9, 12]),
-    ("mesh.selectLoop", {"object": "RingSelectProbe", "indices": 5},
+    ("mesh.selectLoop", {"objects": "RingSelectProbe", "indices": 5},
      {"faces": True},
      lambda r: r.get("kind") == "faces" and r.get("count") == 4
      and _bl.get_selection(bpy.data.objects["RingSelectProbe"], "faces", False)
@@ -1037,13 +1127,13 @@ CASES: list[tuple] = [
      lambda r: faces("Box") > 9),
     ("mesh.subdivide", {"object": "Box", "cuts": 1}, {"all": True},
      lambda r: faces("Box") > 20),
-    ("mesh.selectIndices", {"object": "ExtrudeVertProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ExtrudeVertProbe", "indices": [0]},
      {"verts": True}, None),
     ("mesh.extrude", {"objects": "ExtrudeVertProbe", "offset": 0.5},
      {"verts": True},
      lambda r: len(bpy.data.objects["ExtrudeVertProbe"].data.vertices) > 8
      and len(bpy.data.objects["ExtrudeVertProbe"].data.edges) > 12),
-    ("mesh.selectIndices", {"object": "ExtrudeEdgeProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ExtrudeEdgeProbe", "indices": [0]},
      {"edges": True}, None),
     ("mesh.extrude", {"objects": "ExtrudeEdgeProbe", "offset": 0.5},
      {"edges": True},
@@ -1076,18 +1166,18 @@ CASES: list[tuple] = [
     ("mesh.addEdge", {"object": "Quad", "indices": [0, 4]}, {}, None),
     ("mesh.addFace", {"object": "Quad", "indices": [0, 1, 4]}, {},
      lambda r: faces("Quad") == 2),
-    ("mesh.selectIndices", {"object": "Quad", "indices": [4]}, {"verts": True}, None),
+    ("mesh.selectIndices", {"objects": "Quad", "indices": [4]}, {"verts": True}, None),
     ("mesh.move", {"objects": "Quad", "position": [0.5, 0.5, 1.2]},
      {"verts": True, "absolute": True, "local": True},
      lambda r: abs(bpy.data.objects["Quad"].data.vertices[4].co[2] - 1.2) < 1e-5),
     ("mesh.merge", {"object": "Quad"}, {"distance": 0.001}, None),
-    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"faces": True}, None),
+    ("mesh.selectIndices", {"objects": "Ring", "indices": [0, 1]}, {"faces": True}, None),
     ("mesh.delete", {"objects": "Ring"}, {"faces": True},
      lambda r: faces("Ring") < 128),
-    ("mesh.selectIndices", {"object": "Ring", "indices": [0, 1]}, {"edges": True}, None),
+    ("mesh.selectIndices", {"objects": "Ring", "indices": [0, 1]}, {"edges": True}, None),
     ("mesh.delete", {"objects": "Ring"}, {"edges": True},
      lambda r: len(bpy.data.objects["Ring"].data.edges) < 256),
-    ("mesh.selectIndices", {"object": "DeleteProbe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "DeleteProbe", "indices": [0]},
      {"verts": True}, None),
     ("mesh.delete", {"objects": "DeleteProbe"}, {"verts": True},
      lambda r: r.get("deleted") == 1
@@ -1176,7 +1266,7 @@ CASES: list[tuple] = [
     ("object.show", {"objects": "Ring"}, {"render": True, "select": True},
      lambda r: bpy.data.objects["Ring"].hide_render is False),
     # ------------------------------------------------- 网格选择（新增两种）
-    ("mesh.selectByArea", {"object": "Pad"}, {"min": 0.0, "max": 99.0},
+    ("mesh.selectByArea", {"objects": "Pad"}, {"min": 0.0, "max": 99.0},
      lambda r: isinstance(r, dict)),
     ("mesh.toLevel", {"objects": "Pad"},
      {"targetEdges": True},
@@ -1192,7 +1282,7 @@ CASES: list[tuple] = [
      lambda r: r["kind"] == "faces"),
     ("mesh.toLevel", {"objects": "Pad"}, {"targetObject": True},
      lambda r: r["kind"] == "object" and r["name"] == "Pad"),
-    ("mesh.selectLinked", {"object": "Pad"}, {},
+    ("mesh.selectLinked", {"objects": "Pad"}, {},
      lambda r: isinstance(r, dict)),
     # ------------------------------------------------- 约束
     ("constraint.add", {"objects": "Spike", "type": "TRACK_TO"},
@@ -1569,7 +1659,7 @@ CASES: list[tuple] = [
      and _separation_kept_world_centers()),
     # ----------------------------------------------- 点 / 边 / 面：成批读写
     # 成批移动：一次选中 3 个点并给一个目标坐标，三点都应到达同一位置。
-    ("mesh.selectIndices", {"object": "Grid", "indices": [0, 1, 2]},
+    ("mesh.selectIndices", {"objects": "Grid", "indices": [0, 1, 2]},
      {"verts": True}, None),
     ("mesh.move", {"objects": "Grid", "position": [0, 0, 5]},
      {"verts": True, "absolute": True, "local": True},
@@ -1577,7 +1667,7 @@ CASES: list[tuple] = [
          abs(bpy.data.objects["Grid"].data.vertices[i].co.z - 5.0) < 1e-6
          for i in (0, 1, 2))),
     # 移动仍交出物体字典，可直接接入后续节点；绝对目标复用同一入口。
-    ("mesh.selectIndices", {"object": "Grid", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Grid", "indices": [0]},
      {"verts": True}, None),
     ("mesh.move", {"objects": "Grid", "position": [0, 0, 1]},
      {"verts": True, "absolute": True, "local": True},
@@ -1605,14 +1695,14 @@ CASES: list[tuple] = [
      lambda r: isinstance(r, list)
      and len(r) == len(bpy.data.objects["Probe"].data.edges)),
     # 按中点挪边：边长不能变（是平移，不是拉伸）
-    ("mesh.selectIndices", {"object": "Probe", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "Probe", "indices": [0]},
      {"edges": True}, None),
     ("mesh.move", {"objects": "Probe", "position": [0, 0, 0.5]},
      {"edges": True, "increment": True, "local": True},
      lambda r: r["name"] == "Probe"
      and abs(_edge_len("Probe", 0) - BASE["edge_len0"]) < 1e-5),
     # 按中心挪面：面积不能变
-    ("mesh.selectIndices", {"object": "ProbeF", "indices": [0]},
+    ("mesh.selectIndices", {"objects": "ProbeF", "indices": [0]},
      {"faces": True}, None),
     ("mesh.move", {"objects": "ProbeF", "position": [0, 0, 0.3]},
      {"faces": True, "increment": True, "local": True},
@@ -1628,7 +1718,7 @@ CASES: list[tuple] = [
     # 自定义法线：设完再读回来，方向要对得上
     # 挑一个跟面法线明显不同的方向，否则「设了」和「没设」看起来一样。
     # 旧断言核对的是 op 自己算出来的数组 —— 那是自证，换成读回 Blender 真值。
-    ("mesh.setNormal", {"object": "NormTest", "index": None,
+    ("mesh.setNormal", {"objects": "NormTest", "index": None,
                         "normal": [0, 0.6, 0.8]},
      {}, lambda r: r["name"] == "NormTest" and all(
          abs(v.normal[1] - 0.6) < 1e-3 and abs(v.normal[2] - 0.8) < 1e-3

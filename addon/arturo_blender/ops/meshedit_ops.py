@@ -121,15 +121,22 @@ def mesh_select_invert(objects, verts=False, edges=False, faces=False, elements=
 
 
 @op("mesh.selectFacing",
-    args=(A("object", "object", "物体"), A("direction", "vec3", "朝哪个方向，如 [0 0 1] 是朝上")),
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("direction", "vec3", "朝哪个方向，如 [0 0 1] 是朝上；也可逐物体给")),
     opts=(O("tolerance", "number", 45.0, "角度容差（度）"),),
-    returns="dict", doc="按朝向选面：选出法线指着某个方向的那些面",
-    examples=("选朝向面 板 [0 0 1]", "选朝向面.容差:20 板 [1 0 0]"))
-def mesh_select_facing(object, direction, tolerance=45.0):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    verts, _, faces = _bl.read_mesh(ob)
-    chosen = set(mk.select_faces_by_normal(verts, faces, direction, tolerance))
-    return _apply_selection(ob, "faces", chosen)
+    returns="any", doc="按朝向选面：选出法线指着某个方向的那些面（一个物体或一批）",
+    examples=("选朝向面 板 [0 0 1]", "选朝向面.容差:20 板 [1 0 0]",
+              "找物体 \"板_*\" | 选朝向面 [0 0 1] | 挤出 0.2"))
+def mesh_select_facing(objects, direction, tolerance=45.0):
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob, at):
+        verts, _, faces = _bl.read_mesh(ob)
+        aim = _bl.per_object(direction, len(obs), at)
+        chosen = set(mk.select_faces_by_normal(verts, faces, aim, tolerance))
+        return _apply_selection(ob, "faces", chosen)
+
+    return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
 
 
 def _box(ob, k, lo, hi):
@@ -144,36 +151,61 @@ def _box(ob, k, lo, hi):
     return _apply_selection(ob, k, chosen)
 
 
+def _box_batch(objects, kind, lo, hi):
+    """框选的一批版本：范围逐物体给，或一套范围广播给整批（R2）。
+
+    范围用的是**物体局部坐标** —— 每个物体的坐标系不一样，所以默认那套
+    范围对整批逐物体单独解释，而不是把整批并成一个大盒子。
+    """
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob, at):
+        return _box(ob, kind, _bl.per_object(lo, len(obs), at),
+                    _bl.per_object(hi, len(obs), at))
+
+    return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
+
+
 @op("mesh.selectBoxVerts",
-    args=(A("object", "object", "物体"), A("min", "vec3", "盒子的一角 [x y z]"),
-          A("max", "vec3", "对角 [x y z]")),
-    opts=(), returns="dict", doc="框选顶点：选中落在这个长方体里的点",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("min", "vec3", "盒子的一角 [x y z]；也可逐物体给"),
+          A("max", "vec3", "对角 [x y z]；也可逐物体给")),
+    opts=(), returns="any", doc="框选顶点：选中落在这个长方体里的点（一个物体或一批）",
     examples=("框选点 板 [-2 -2 0] [0 0 2]",))
-def mesh_select_box_verts(object, min, max):  # noqa: A002
-    return _box(_bl.resolve_object(object), "verts", min, max)
+def mesh_select_box_verts(objects, min, max):  # noqa: A002
+    return _box_batch(objects, "verts", min, max)
 
 
 @op("mesh.selectBoxFaces",
-    args=(A("object", "object", "物体"), A("min", "vec3", "盒子的一角 [x y z]"),
-          A("max", "vec3", "对角 [x y z]")),
-    opts=(), returns="dict", doc="框选面：选中整个落在这个长方体里的面",
-    examples=("框选面 板 [-2 -2 0] [0 0 2]",))
-def mesh_select_box_faces(object, min, max):  # noqa: A002
-    return _box(_bl.resolve_object(object), "faces", min, max)
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("min", "vec3", "盒子的一角 [x y z]；也可逐物体给"),
+          A("max", "vec3", "对角 [x y z]；也可逐物体给")),
+    opts=(), returns="any", doc="框选面：选中整个落在这个长方体里的面（一个物体或一批）",
+    examples=("框选面 板 [-2 -2 0] [0 0 2]", "找物体 \"板_*\" | 框选面 [-2 -2 0] [0 0 2]"))
+def mesh_select_box_faces(objects, min, max):  # noqa: A002
+    return _box_batch(objects, "faces", min, max)
 
 
 @op("mesh.selectIndices",
-    args=(A("object", "object", "物体"), A("indices", "block", "编号表，如 [0 3 7]")),
-    opts=_COMPONENT_FLAGS, returns="dict", doc="按编号选点、边或面；不写层级时仍按原有规则默认选面",
-    examples=("按编号选 板 [0 3 7]", "按编号选.边 板 [0 3 7]"))
-def mesh_select_indices(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
-    k = _kind_from_flags("mesh.selectIndices", ob, verts=verts, edges=edges,
-                         faces=faces, default="faces",
-                         allowed=("verts", "edges", "faces"))
-    _, _, _, pool = _pool(ob, k)
-    chosen = {_bl.clamp_index(int(i), pool) for i in indices}
-    return _apply_selection(ob, k, chosen)
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("indices", "block", "编号表，如 [0 3 7]；也可逐物体给 [[0] [3 7]]")),
+    opts=_COMPONENT_FLAGS, returns="any",
+    doc="按编号选点、边或面（一个物体或一批）；不写层级时仍按原有规则默认选面",
+    examples=("按编号选 板 [0 3 7]", "按编号选.边 板 [0 3 7]",
+              "按编号选 找物体 \"板_*\" @[[0] [3 7]]"))
+def mesh_select_indices(objects, indices, verts=False, edges=False, faces=False):
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob, at):
+        k = _kind_from_flags("mesh.selectIndices", ob, verts=verts, edges=edges,
+                             faces=faces, default="faces",
+                             allowed=("verts", "edges", "faces"))
+        _, _, _, pool = _pool(ob, k)
+        mine = _bl.per_object(indices, len(obs), at)
+        chosen = {_bl.clamp_index(int(i), pool) for i in mine}
+        return _apply_selection(ob, k, chosen)
+
+    return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
 
 
 def _view3d_override(context):
@@ -220,6 +252,26 @@ def _restore_component_selection(ob, mesh, selection, select_mode) -> None:
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _component_walk_batch(objects, indices, *, op_id: str, native_operator: str,
+                          label: str, verts=False, edges=False, faces=False):
+    """原生环选 / 并排选的批量入口。
+
+    Blender 的 `loop_select` / `edgering_select` 是**算子**：它一次只认一个活动物体，
+    会临时进编辑模式、切选择模式、再退回（`_select_native_component_walk` 里那一长段
+    就是在收拾现场）。所以批量只能逐个来 —— 但每个物体的选区、种子编号、
+    进出编辑模式都各管各的，不会串味（R9）。
+    """
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob, at):
+        return _select_native_component_walk(
+            ob, _bl.per_object(indices, len(obs), at), op_id=op_id,
+            native_operator=native_operator, label=label,
+            verts=verts, edges=edges, faces=faces)
+
+    return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
 
 
 def _select_native_component_walk(object, indices, *, op_id: str,
@@ -434,32 +486,32 @@ def _select_native_component_walk(object, indices, *, op_id: str,
 
 
 @op("mesh.selectRing",
-    args=(A("object", "object", "物体"),
-          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号")),
-    opts=_COMPONENT_FLAGS, returns="dict",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号；也可逐物体给")),
+    opts=_COMPONENT_FLAGS, returns="any",
     doc="使用 Blender 原生 edgering_select 选取与种子边平行、沿垂直面行方向并排扩展的边环。可给单个或多个编号；单个点 / 面用编号最小的相邻边确定方向，多个点 / 面种子需边相邻",
     examples=('并排选择.边 "机身" 6',
               '并排选择.点 "机身" 8',
               '并排选择.面 "机身" 5'))
-def mesh_select_ring(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
+def mesh_select_ring(objects, indices, verts=False, edges=False, faces=False):
     """Select Blender's native edge ring (parallel edges/faces)."""
-    return _select_native_component_walk(
-        object, indices, op_id="mesh.selectRing", native_operator="edgering_select",
+    return _component_walk_batch(
+        objects, indices, op_id="mesh.selectRing", native_operator="edgering_select",
         label="并排选择", verts=verts, edges=edges, faces=faces)
 
 
 @op("mesh.selectLoop",
-    args=(A("object", "object", "物体"),
-          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号")),
-    opts=_COMPONENT_FLAGS, returns="dict",
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("indices", "any", "单个或多个同层级的顶点、边或面种子编号；也可逐物体给")),
+    opts=_COMPONENT_FLAGS, returns="any",
     doc="使用 Blender 原生 loop_select 沿走线方向选取循环点、边或面。可给单个或多个编号；单个点 / 面用编号最小的相邻边确定方向，多个点 / 面种子需边相邻",
     examples=('环状选择.边 "机身" 6',
               '环状选择.点 "机身" 8',
               '环状选择.面 "机身" 5'))
-def mesh_select_loop(object, indices, verts=False, edges=False, faces=False):  # noqa: A002
+def mesh_select_loop(objects, indices, verts=False, edges=False, faces=False):
     """Select Blender's native edge loop in vertex, edge or face mode."""
-    return _select_native_component_walk(
-        object, indices, op_id="mesh.selectLoop", native_operator="loop_select",
+    return _component_walk_batch(
+        objects, indices, op_id="mesh.selectLoop", native_operator="loop_select",
         label="环状选择", verts=verts, edges=edges, faces=faces)
 
 
@@ -1306,19 +1358,27 @@ def mesh_face(objects, index):
         objects, lambda ob, at: one(ob, _bl.per_object(index, len(obs), at)))
 
 
-@op("mesh.selectByArea", args=(A("object", "object", "物体"),),
+@op("mesh.selectByArea", args=(A("objects", "objects", "物体，一个或一批"),),
     opts=(O("min", "number", None, "面积下限"),
           O("max", "number", None, "面积上限")),
-    returns="dict", doc="按面积选面：挑出大于/小于某个面积的那些面",
+    returns="any", doc="按面积选面：挑出大于/小于某个面积的那些面（一个物体或一批）",
     examples=("按面积选面.最大: 0.01 板",
-              "按面积选面.最小: 1.0 板 | 挤出 0.2"))
-def mesh_select_by_area(object, min=None, max=None):  # noqa: A002
-    ob = _bl.resolve_object(object)
+              "按面积选面.最小: 1.0 板 | 挤出 0.2",
+              "找物体 \"板_*\" | 按面积选面.最小: 0.5 | 挤出 0.1"))
+def mesh_select_by_area(objects, min=None, max=None):  # noqa: A002
+    if min is None and max is None:
+        raise OpError("blender_error", detail="至少写一个 .最小 或 .最大")
+
+    def one(ob):
+        return _area_selection(ob, min, max)
+
+    return _bl.fan_out(objects, one)
+
+
+def _area_selection(ob, min=None, max=None):  # noqa: A002
     verts, _edges, faces = _bl.read_mesh(ob)
     lo = float(min) if min is not None else None
     hi = float(max) if max is not None else None
-    if lo is None and hi is None:
-        raise OpError("blender_error", detail="至少写一个 .最小 或 .最大")
     chosen = set()
     for i, f in enumerate(faces):
         a = mk.face_area(verts, f)
@@ -1330,12 +1390,17 @@ def mesh_select_by_area(object, min=None, max=None):  # noqa: A002
     return _apply_selection(ob, "faces", chosen)
 
 
-@op("mesh.selectLinked", args=(A("object", "object", "物体"),), opts=(),
-    returns="dict",
-    doc="选相连：把当前选中的面，扩散到和它们连通的整座岛",
-    examples=("按面积选面.最大: 0.01 板 | 选相连",))
-def mesh_select_linked(object):  # noqa: A002
-    ob = _bl.resolve_object(object)
+@op("mesh.selectLinked", args=(A("objects", "objects", "物体，一个或一批"),), opts=(),
+    returns="any",
+    doc="选相连：把当前选中的面，扩散到和它们连通的整座岛（一个物体或一批）",
+    examples=("按面积选面.最大: 0.01 板 | 选相连",
+              "找物体 \"板_*\" | 选相连 | 挤出 0.2"))
+def mesh_select_linked(objects):
+    """逐物体扩散：每个物体的种子面来自它自己的选区（R9，互不串味）。"""
+    return _bl.fan_out(objects, _linked_selection)
+
+
+def _linked_selection(ob):
     verts, _edges, faces = _bl.read_mesh(ob)
     seed = set(_bl.get_selection(ob, "faces", required=False) or [])
     if not seed:
@@ -1926,17 +1991,28 @@ def mesh_to_level(objects, targetVerts=False, targetEdges=False,
 
 
 @op("mesh.setNormal",
-    args=(A("object", "object", "物体"),
-          A("index", "any", "顶点编号；一个数、一串数，或 null = 全部", nullable=True),
-          A("normal", "any", "法线方向 [x y z]，或与编号等长的一串")),
+    args=(A("objects", "objects", "物体，一个或一批"),
+          A("index", "any", "顶点编号；一个数、一串数、逐物体一串，或 null = 全部",
+            nullable=True),
+          A("normal", "any", "法线方向 [x y z]，或与编号等长的一串；也可逐物体给")),
     opts=(O("clear", "bool", False, "清掉自定义法线，恢复自动计算"),),
     returns="any", main_thread=True,
-    doc="设置顶点自定义法线。会影响着色明暗，不改变形状",
+    doc="设置顶点自定义法线（一个物体或一批）。会影响着色明暗，不改变形状",
     examples=("设置法线 板 0 [0 0 1]",
               "设置法线 板 null [0 0 1]",
-              "设置法线.清除 板 null [0 0 1]"))
-def mesh_set_normal(object, index, normal, clear=False):  # noqa: A002
-    ob = _bl.resolve_object(object)
+              "设置法线.清除 板 null [0 0 1]",
+              "找物体 \"板_*\" | 设置法线 null [0 0 1]"))
+def mesh_set_normal(objects, index, normal, clear=False):
+    obs = _bl.resolve_objects(objects)
+
+    def one(ob, at):
+        return _set_normal(ob, _bl.per_object(index, len(obs), at),
+                           _bl.per_object(normal, len(obs), at), clear)
+
+    return _bl.fan_out(objects, lambda ob: one(ob, obs.index(ob)))
+
+
+def _set_normal(ob, index, normal, clear=False):
     me = ob.data
     n_vert = len(me.vertices)
     if clear:
